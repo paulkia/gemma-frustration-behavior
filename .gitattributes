@@ -1,0 +1,27 @@
+# Store every text file with LF endings and check it out with LF on every OS,
+# so the code runs the same on Windows, macOS and Linux (and inside Docker),
+# whatever a contributor's core.autocrlf setting is.
+* text=auto eol=lf
+
+# Windows batch scripts break with LF endings, so keep them CRLF.
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files: never convert line endings and never show text diffs.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.tar binary
+*.parquet binary
+*.pkl binary
+*.pickle binary
+*.npy binary
+*.npz binary
+*.pt binary
+*.safetensors binary
+*.sqlite binary
+*.db binary

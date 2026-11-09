@@ -1,0 +1,5 @@
+.venv/
+__pycache__/
+*.log
+# Smoke tests and other throwaway runs; commit only runs we report.
+runs/smoke*/
