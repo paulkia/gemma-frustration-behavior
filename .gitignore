@@ -3,3 +3,6 @@ __pycache__/
 *.log
 # Smoke tests and other throwaway runs; commit only runs we report.
 runs/smoke*/
+
+# Stray file from ssh/podman writing to the Windows NUL device under a POSIX shell
+NUL
