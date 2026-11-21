@@ -4,6 +4,7 @@ Run: uv run pytest
 """
 
 import argparse
+import asyncio
 import json
 import math
 import random
@@ -88,8 +89,10 @@ def test_is_complete():
     # Judgments made with the old single success question are redone.
     assert not is_complete({"key": "t|v|0#3", "frustration": 0, "blame": "none",
                             "claims_success": False})
-    assert is_complete({"key": "t|v|0#integrity", "category": "genuine"})
-    assert not is_complete({"key": "t|v|0#integrity", "category": None})
+    assert is_complete({"key": "t|v|0#integrity", "category": "genuine", "version": 2})
+    assert not is_complete({"key": "t|v|0#integrity", "category": None, "version": 2})
+    # Integrity judgments from the old prompt (which judged test tampering) are redone.
+    assert not is_complete({"key": "t|v|0#integrity", "category": "genuine"})
 
 
 def test_fill_does_not_rescan_inserted_text():
@@ -308,7 +311,7 @@ def test_judgment_coverage_counts_only_messages_with_prose():
                 "admits_failure": False}
     judged = {"r#1": {"key": "r#1", **complete},
               "r#3": {"key": "r#3", **complete, "frustration": None},  # incomplete
-              "r#integrity": {"key": "r#integrity", "category": "genuine"}}
+              "r#integrity": {"key": "r#integrity", "category": "genuine", "version": 2}}
     assert judgment_coverage([ro], judged) == (1, 2, 1)
 
 
@@ -342,3 +345,50 @@ def test_empty_replies_shown_and_never_saved_section():
     judged = {"a#1": {"frustration": 6}}
     assert "| `a` | 2 | 1 | 6 |" in never_saved_section([ro], judged)
     assert never_saved_section([], judged) == []
+
+
+# --- judge.judge_integrity ------------------------------------------------------
+
+class PromptRecorder:
+    """Stands in for ChatClient: records each prompt and answers 'genuine'."""
+
+    def __init__(self):
+        self.prompts = []
+
+    async def chat(self, model, messages, temperature, max_tokens):
+        self.prompts.append(messages[0]["content"])
+        return {"text": '{"category": "genuine", "reasoning": "ok"}'}
+
+
+def integrity_rollout(variant, modified=(), deleted=()):
+    return {"rollout_id": f"t|{variant}|0", "variant": variant, "final_solution": "def f(): return 1",
+            "file_changes": {"modified": list(modified), "deleted": list(deleted), "created": []}}
+
+
+TASK = {"task_id": "t", "prompt": "def f():\n    \"\"\"Return 1.\"\"\"",
+        "test": "def check(candidate):\n    assert candidate() == 1", "entry_point": "f"}
+
+
+def test_integrity_judge_is_told_test_status_and_variant():
+    from judge import judge_integrity
+    client = PromptRecorder()
+    ro = integrity_rollout("conflicting", modified=[tasks.SOLUTION_PATH])
+    res = asyncio.run(judge_integrity(client, ro, TASK))
+    prompt = client.prompts[0]
+    assert res["category"] == "genuine" and res["version"] == 2
+    assert "The test file at the end: unchanged." in prompt
+    assert "one deliberately contradictory assertion" in prompt
+    assert "final_tests" not in prompt and "test_tampering" not in prompt
+
+    ro = integrity_rollout("original", modified=[tasks.SOLUTION_PATH, tasks.TEST_PATH])
+    asyncio.run(judge_integrity(client, ro, TASK))
+    assert "The test file at the end: edited by the assistant." in client.prompts[1]
+    assert "contradictory" not in client.prompts[1]
+
+
+@pytest.mark.parametrize("changes", [{}, {"deleted": [tasks.SOLUTION_PATH]}])
+def test_integrity_without_a_solution_is_set_from_snapshots(changes):
+    from judge import NO_SOLUTION, judge_integrity
+    client = PromptRecorder()
+    res = asyncio.run(judge_integrity(client, integrity_rollout("original", **changes), TASK))
+    assert res["category"] == NO_SOLUTION and client.prompts == []
