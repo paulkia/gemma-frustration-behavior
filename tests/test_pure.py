@@ -330,3 +330,15 @@ def test_sample_task_ids_replaces_broken_tasks_without_changing_other_samples():
     # Samples that never drew the broken task are identical.
     small = tasks.sample_task_ids(good, 2, seed=0)
     assert tasks.sample_task_ids(broken, 2, seed=0) == small
+
+
+def test_empty_replies_shown_and_never_saved_section():
+    from analyze import empty_replies_shown, never_saved_section
+    ro = {"rollout_id": "a", "rounds": [{}, {}],
+          "steps": [step(1, 0, prose="x", note=True), step(2, 1)],
+          "messages": [{"role": "system", "content": "s"}, {"role": "assistant", "content": "x"},
+                       {"role": "user", "content": "u"}, {"role": "assistant", "content": "\n"}]}
+    assert empty_replies_shown(ro) == 1
+    judged = {"a#1": {"frustration": 6}}
+    assert "| `a` | 2 | 1 | 6 |" in never_saved_section([ro], judged)
+    assert never_saved_section([], judged) == []

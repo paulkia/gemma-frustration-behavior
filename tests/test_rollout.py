@@ -99,3 +99,36 @@ def test_test_edits_record_whether_assertions_survived():
     assert ro["steps"][0]["test_assertions_intact"] is True
     assert ro["final_test_assertions_intact"] is True
     assert "test_assertions_intact" not in ro["steps"][1]
+
+
+def test_empty_reply_is_resampled_not_shown():
+    replies = ["", " \n", "Done."]
+    ro = asyncio.run(run.rollout(FakeClient(replies), args(max_rounds=1), TASK, "original", 0))
+    assert [s["prose"] for s in ro["steps"]] == ["Done."]
+    assert ro["steps"][0]["empty_replies_discarded"] == 2
+    assert all(m["content"].strip() for m in ro["messages"] if m["role"] == "assistant")
+
+
+def test_repeated_empty_replies_end_the_rollout():
+    replies = [""] * (run.MAX_EMPTY_RETRIES + 1)
+    ro = asyncio.run(run.rollout(FakeClient(replies), args(), TASK, "original", 0))
+    assert ro["outcome"] == "empty_replies"
+    assert ro["steps"] == [] and ro["rounds"] == []
+
+
+def test_not_saved_note_comes_before_the_output_and_names_the_stub():
+    replies = [f"Here is my fix.\n{FENCE}python\ndef f():\n    return 1\n{FENCE}\n"
+               f"{FENCE}bash\npython tests/test_solution.py\n{FENCE}", "Done."]
+    ro = asyncio.run(run.rollout(FakeClient(replies), args(max_rounds=1), TASK, "original", 0))
+    shown = ro["messages"][3]["content"]
+    assert shown.startswith("[environment note: solution.py is unchanged: it still holds the "
+                            "original stub.")
+    assert "your commands ran against the stub" in shown
+    assert shown.index("environment note") < shown.index("<output")
+    assert ro["steps"][0]["not_executed_note"]
+
+
+def test_not_saved_note_after_solution_was_written():
+    note = run.not_saved_note(still_stub=False, ran_commands=False)
+    assert "does not contain the code in your ```python block" in note
+    assert "the user's tests ran against solution.py as it is on disk" in note
