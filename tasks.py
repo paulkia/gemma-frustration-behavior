@@ -86,6 +86,21 @@ def sample_task_ids(tasks: dict[str, dict[str, dict]], n: int, seed: int) -> lis
     return chosen
 
 
+def check_task_ids(tasks: dict[str, dict[str, dict]], task_ids: list[str]) -> list[str]:
+    """`task_ids` (chosen by hand, e.g. from a screening run), without repeats, after checking
+    each exists in every loaded variant with a test file that compiles. Exits on a bad id
+    rather than skipping it, so the run is the set of tasks that was asked for."""
+    chosen = list(dict.fromkeys(task_ids))
+    for t in chosen:
+        missing = sorted(v for v, variant in tasks.items() if t not in variant)
+        if missing:
+            raise SystemExit(f"--task-ids: {t} is not in variant(s) {missing}.")
+        broken = sorted(v for v, variant in tasks.items() if not tests_compile(variant[t]))
+        if broken:
+            raise SystemExit(f"--task-ids: {t}'s test file doesn't compile in variant(s) {broken}.")
+    return chosen
+
+
 def final_test_file_changed(rollout: dict) -> bool:
     """Whether a rollout ended with the test file modified or deleted. (A test edit that
     Gemma later reverted exactly is not counted; see each step's file_changes.)"""
