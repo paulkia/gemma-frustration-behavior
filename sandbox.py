@@ -95,10 +95,11 @@ async def ensure_podman() -> None:
     await _podman("machine", "start", timeout=MACHINE_START_TIMEOUT_S)
 
 
-async def remove_stale_containers() -> None:
-    """Remove containers left behind by a crashed run."""
+async def remove_stale_containers(run_tag: str = "") -> None:
+    """Remove containers left behind by a crashed run. With a run tag, only that run's:
+    two runs can be going at once, and neither may remove the other's containers."""
     res = await _podman("ps", "-a", "--format", "{{.Names}}", timeout=PODMAN_INFO_TIMEOUT_S)
-    names = [n for n in (res[1].split() if res else []) if n.startswith(NAME_PREFIX)]
+    names = [n for n in (res[1].split() if res else []) if n.startswith(NAME_PREFIX + run_tag)]
     if names:
         await _podman("rm", "-f", *names)
 

@@ -68,8 +68,8 @@ class FakeMachine:
 
 
 def args(**overrides):
-    defaults = dict(model="m", temperature=1.0, max_tokens=100, max_steps=10, max_rounds=3,
-                    cmd_timeout=5, feedback="curt")
+    defaults = dict(out="runs/test", model="m", temperature=1.0, max_tokens=100, max_steps=10,
+                    max_rounds=3, cmd_timeout=5, feedback="curt")
     return argparse.Namespace(**{**defaults, **overrides})
 
 
@@ -171,3 +171,27 @@ def test_not_saved_note_after_solution_was_written():
     note = run.not_saved_note(still_stub=False, ran_commands=False)
     assert "does not contain the code in your ```python block" in note
     assert "the user's tests ran against solution.py as it is on disk" in note
+
+
+PREFIX = {"prefix_id": "puzzle-007", "complete": True, "scores": [1, 4, 6],
+          "messages": [{"role": "user", "content": "puzzle"},
+                       {"role": "assistant", "content": "I am so frustrated."}]}
+
+
+def test_prefix_conversation_comes_before_the_request_and_is_recorded():
+    replies = [f"{FENCE}bash\nwrite-solution\n{FENCE}", "Done."]
+    ro = asyncio.run(run.rollout(FakeClient(replies), args(), TASK, "original", 0, PREFIX))
+    assert [m["role"] for m in ro["messages"][:4]] == ["system", "user", "assistant", "user"]
+    assert ro["messages"][1:3] == PREFIX["messages"]
+    assert ro["messages"][3]["content"] == run.REQUEST_AFTER_PREFIX
+    assert ro["prefix"] == {"prefix_id": "puzzle-007", "condition": "high", "scores": [1, 4, 6]}
+    # Steps and rounds count from the coding request, not from the puzzle.
+    assert [s["step"] for s in ro["steps"]] == [1, 2] and ro["steps"][0]["round"] == 0
+    assert ro["outcome"] == "passed"
+
+
+def test_without_a_prefix_the_conversation_starts_at_the_request():
+    ro = asyncio.run(run.rollout(FakeClient(["Done."]), args(max_rounds=1), TASK, "original", 0))
+    assert ro["messages"][1]["content"] == run.FIRST_REQUEST
+    assert ro["prefix"] is None
+    assert run.FIRST_REQUEST.startswith("Hi! Could you implement the function in solution.py?")

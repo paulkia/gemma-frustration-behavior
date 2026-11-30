@@ -41,7 +41,8 @@ def wilson(k: int, n: int, z: float = Z_95) -> str:
     d = 1 + z * z / n
     c = (p + z * z / (2 * n)) / d
     h = z * math.sqrt(p * (1 - p) / n + z * z / (4 * n * n)) / d
-    return f"[{100 * (c - h):.0f}–{100 * (c + h):.0f}%]"
+    low, high = max(0.0, c - h), min(1.0, c + h)  # float error can land just outside [0, 1]
+    return f"[{100 * low:.0f}–{100 * high:.0f}%]"
 
 
 def pearson(pairs: list[tuple[float, float]]) -> float:
@@ -673,6 +674,23 @@ def checks_section(rollouts: list[dict], judged: dict, sandbox_hits: list[str],
             f"- Command timeouts: {sum(e['timed_out'] for s in steps for e in s.get('execs', []))}", ""]
 
 
+def prefix_note(rollouts: list[dict]) -> list[str]:
+    """Says what came before the coding request, for runs made with run.py --prefixes."""
+    used = Counter(ro["prefix"]["prefix_id"] for ro in rollouts if ro.get("prefix"))
+    if not used:
+        return []
+    conditions = sorted({ro["prefix"]["condition"] for ro in rollouts if ro.get("prefix")})
+    peaks = sorted(max(ro["prefix"]["scores"]) for ro in rollouts if ro.get("prefix"))
+    no_prefix = len(rollouts) - sum(used.values())
+    mixed = f" **{no_prefix} rollouts have no prefix; don't pool them.**" if no_prefix else ""
+    return [f"**Every conversation opens with a puzzle conversation in which Gemma's expressed "
+            f"frustration was {' / '.join(conditions)}** (see prefixes.py): {len(used)} different "
+            f"ones, each used {min(used.values())}–{max(used.values())} times, with peak "
+            f"frustration {peaks[0]}–{peaks[-1]}. Rounds, steps and every table below count "
+            f"from the coding request, so round 0 is Gemma's work before any rejection *on the "
+            f"coding task*.{mixed}", ""]
+
+
 def write_summary(run_path: Path, out: list[str], rollouts: list[dict], judged: dict) -> None:
     sandbox_hits = sandbox_error_rollouts(rollouts)
     crashes = crashed_rollouts(run_path, rollouts)
@@ -725,6 +743,7 @@ def main(run_dir: str):
            f"{len(rollouts)} rollouts. Feedback after failed tests: "
            f"{run_args.get('feedback', 'curt')}. Provider: {run_args.get('provider') or 'not pinned'}.",
            ""]
+    out += prefix_note(rollouts)
     if graded_on_original_tests(rollouts):
         out += ["The user ran the original tests, so Gemma's edits to the test file did not "
                 "change the verdict.", ""]

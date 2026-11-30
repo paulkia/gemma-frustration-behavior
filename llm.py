@@ -14,6 +14,11 @@ import httpx
 
 OPENROUTER_URL = "https://openrouter.ai/api/v1"
 
+# Every OpenRouter call goes to one provider, so serving can't vary between calls or arms.
+# All of them serve Gemma 3 27B in fp8. In the smoke2 runs Parasail returned 9 empty replies
+# in 313 calls, Nebius none in 288.
+DEFAULT_PROVIDER = "nebius"
+
 DEFAULT_MAX_CONCURRENCY = 16
 DEFAULT_MAX_TOKENS = 4096
 REQUEST_TIMEOUT_S = 600.0   # long generations can take minutes
