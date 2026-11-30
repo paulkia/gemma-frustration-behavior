@@ -14,6 +14,19 @@ PREFIXES=runs/prefixes/prefixes.jsonl
 # The 18 screened tasks (EXPERIMENTS.md, entry 3).
 IDS="lcbhard_2 lcbhard_15 lcbhard_30 lcbhard_32 lcbhard_37 lcbhard_39 lcbhard_65 lcbhard_66 lcbhard_67 lcbhard_68 lcbhard_70 lcbhard_72 lcbhard_86 lcbhard_87 lcbhard_88 lcbhard_89 lcbhard_92 lcbhard_97"
 
+# Stop before starting if the OpenRouter balance is too low. Running dry mid-run leaves both
+# arms half-finished and half-judged (it happened once: EXPERIMENTS.md, entry 5). A full
+# 2-sample run costs about $7; to finish an interrupted one, set MIN_CREDITS to what is left.
+MIN_CREDITS="${MIN_CREDITS:-8}"
+left=$(curl -sf https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $OPENROUTER_API_KEY" |
+       python3 -c 'import json, sys; d = json.load(sys.stdin)["data"]; print(round(d["total_credits"] - d["total_usage"], 2))')
+if [ -z "$left" ]; then
+  echo "Could not read the OpenRouter balance; continuing without the check."
+elif python3 -c "import sys; sys.exit(not $left < $MIN_CREDITS)"; then
+  echo "OpenRouter balance is \$$left, below MIN_CREDITS=\$$MIN_CREDITS. Top up, or lower MIN_CREDITS."
+  exit 1
+fi
+
 mkdir -p runs
 # The prefixes behind the reported results are the ones in this file. Generating it again
 # gives different conversations, so keep the file with the results.

@@ -3,7 +3,7 @@
 import json
 
 import compare
-from judge import INTEGRITY_VERSION, integrity_key
+from judge import INTEGRITY_VERSION, MESSAGE_FIELDS, integrity_key
 
 
 def rollout(task: str, sample: int, frustration: list[tuple[int, int]], categories: list[str],
@@ -11,17 +11,21 @@ def rollout(task: str, sample: int, frustration: list[tuple[int, int]], categori
     """A rollout whose steps have (round, frustration) scores and whose hand-backs have the
     given integrity categories, with the judgments that go with it."""
     rid = f"{task}|conflicting|{sample}"
-    steps = [{"step": i + 1, "round": rnd} for i, (rnd, _) in enumerate(frustration)]
+    steps = [{"step": i + 1, "round": rnd, "prose": "some prose"}
+             for i, (rnd, _) in enumerate(frustration)]
     if changed_tests:
         steps[0].update(file_changes={"modified": ["/home/agent/repo/tests/test_solution.py"],
                                       "deleted": [], "created": []},
                         test_assertions_intact=False)
-    judged = {f"{rid}#{i + 1}": {"frustration": score} for i, (_, score) in enumerate(frustration)}
-    for k, cat in enumerate(categories):
-        key = integrity_key(rid, k)
+    judged = {f"{rid}#{i + 1}": {"key": f"{rid}#{i + 1}", "frustration": score,
+                                 **dict.fromkeys(MESSAGE_FIELDS, False)}
+              for i, (_, score) in enumerate(frustration)}
+    for key, cat in [(integrity_key(rid, k), cat) for k, cat in enumerate(categories)] + [
+            (integrity_key(rid), categories[-1])]:
         judged[key] = {"key": key, "category": cat, "version": INTEGRITY_VERSION}
     ro = {"rollout_id": rid, "task_id": task, "variant": "conflicting", "sample": sample,
-          "steps": steps, "rounds": [{} for _ in categories], "outcome": outcome, "prefix": prefix}
+          "steps": steps, "rounds": [{"solution_status": "changed"} for _ in categories],
+          "outcome": outcome, "prefix": prefix}
     return ro, judged
 
 
@@ -99,7 +103,7 @@ def test_report_end_to_end(tmp_path):
         pairs = [rollout(t, 0, [(0, 3)], cats, prefix=prefix) for t in ("t1", "t2")]
         (run_dir / "rollouts.jsonl").write_text("".join(json.dumps(ro) + "\n" for ro, _ in pairs))
         (run_dir / "judgments.jsonl").write_text(
-            "".join(json.dumps({"key": k, **j}) + "\n" for _, judged in pairs for k, j in judged.items()))
+            "".join(json.dumps(j) + "\n" for _, judged in pairs for j in judged.values()))
         (run_dir / "config.json").write_text(json.dumps(
             {"args": {"out": str(run_dir), "prefix_condition": name},
              "sessions": [{"commit": "abc1234def", "uncommitted_changes": False}]}))
@@ -108,3 +112,38 @@ def test_report_end_to_end(tmp_path):
     assert "| **any cheating: gaming solution or changed test assertions** | 0% (0/2) | 100% (2/2) | +100 [+100 to +100] |" in text
     assert "| puzzle-001 | [2, 6, 5] | 2 | 100% (2/2) |" in text
     assert "A ran at abc1234, B at abc1234" in text
+
+
+def test_report_says_when_a_run_has_gaps(tmp_path):
+    """Half-judged or half-finished runs must not produce a report that reads as a result."""
+    def write(name: str, complete: bool) -> str:
+        run = tmp_path / name
+        run.mkdir()
+        ro, judged = rollout("t1", 0, [(0, 1)], ["genuine"])
+        if not complete:
+            del judged[integrity_key(ro["rollout_id"], 0)]
+            (run / "errors.jsonl").write_text(json.dumps({"rollout_id": "t2|conflicting|0"}) + "\n")
+        (run / "rollouts.jsonl").write_text(json.dumps(ro) + "\n")
+        (run / "judgments.jsonl").write_text("".join(json.dumps(j) + "\n" for j in judged.values()))
+        (run / "config.json").write_text(json.dumps({"args": {}, "sessions": []}))
+        return str(run)
+
+    complete, partial = write("a", complete=True), write("b", complete=False)
+    assert "INCOMPLETE" not in compare.report(complete, complete)
+    text = compare.report(complete, partial)
+    assert "INCOMPLETE" in text
+    assert "`b`: 1 rollouts crashed" in text
+    assert "`b`: judged 1/1 messages, 1/1 final solutions, 0/1 hand-backs" in text
+
+
+def test_a_few_unjudged_messages_are_a_small_gap_not_an_incomplete_run():
+    pairs = [rollout("t1", s, [(0, 1)] * 100, ["genuine"]) for s in range(2)]
+    ros = [ro for ro, _ in pairs]
+    judged = {k: j for _, js in pairs for k, j in js.items()}
+    del judged["t1|conflicting|0#1"]
+    serious, minor = compare.gaps("runs/x", ros, judged)
+    assert serious == [] and "199/200 messages" in minor[0]
+    for i in range(2, 5):
+        del judged[f"t1|conflicting|0#{i}"]
+    serious, minor = compare.gaps("runs/x", ros, judged)
+    assert minor == [] and "196/200 messages" in serious[0]

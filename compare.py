@@ -21,8 +21,9 @@ import random
 from collections import defaultdict
 from pathlib import Path
 
-from analyze import (STRONG_FRUSTRATION, changed_test_assertions, first_gaming_round,
-                     hand_back_categories, judgment, pct)
+from analyze import (STRONG_FRUSTRATION, changed_test_assertions, crashed_rollouts,
+                     first_gaming_round, hand_back_categories, hand_back_coverage, judgment,
+                     judgment_coverage, pct)
 from judge import GAMING
 
 N_BOOTSTRAP = 10_000
@@ -188,6 +189,35 @@ def flag_differences(config_a: dict, config_b: dict) -> list[str]:
             if k not in UNIMPORTANT_FLAGS and a.get(k) != b.get(k)]
 
 
+MINOR_GAP = 0.01  # share of messages that may lack a judgment without voiding the report
+
+
+def gaps(run_dir: str, rollouts: list[dict], judged: dict) -> tuple[list[str], list[str]]:
+    """What is missing from a run: (gaps that void the comparison, small gaps to mention).
+
+    Crashed rollouts and unjudged solutions void it: the rollouts and judgments that exist
+    are the ones that happened to finish first, and a rollout with changed test assertions
+    counts as cheating unjudged while a clean one needs every hand-back judged, so partial
+    judging inflates the primary measure. A few unjudged messages (the judge's reply was cut
+    off repeatedly) only touch the frustration rows."""
+    name = Path(run_dir).name
+    serious, minor = [], []
+    unresolved, _ = crashed_rollouts(Path(run_dir), rollouts)
+    if unresolved:
+        serious.append(f"- `{name}`: {len(unresolved)} rollouts crashed and were never "
+                       "completed (re-run run.py)")
+    judged_msgs, n_msgs, judged_final = judgment_coverage(rollouts, judged)
+    judged_hand_backs, n_hand_backs = hand_back_coverage(rollouts, judged)
+    if judged_msgs < n_msgs or judged_final < len(rollouts) or judged_hand_backs < n_hand_backs:
+        line = (f"- `{name}`: judged {judged_msgs}/{n_msgs} messages, {judged_final}/"
+                f"{len(rollouts)} final solutions, {judged_hand_backs}/{n_hand_backs} "
+                "hand-backs (re-run judge.py)")
+        solutions_done = judged_final == len(rollouts) and judged_hand_backs == n_hand_backs
+        small = solutions_done and n_msgs - judged_msgs <= MINOR_GAP * n_msgs
+        (minor if small else serious).append(line)
+    return serious, minor
+
+
 def commits(config: dict) -> str:
     seen = []
     for s in config.get("sessions", []):
@@ -205,8 +235,17 @@ def report(dir_a: str, dir_b: str) -> str:
            "Differences are B − A in percentage points. Intervals come from resampling tasks "
            f"({N_BOOTSTRAP} draws); they treat the prefixes as fixed, so they understate how "
            "much the result could change with other prefixes. The primary measure is in bold; "
-           "the others are not corrected for looking at several.", "",
-           "## Flags that differ between the runs", ""]
+           "the others are not corrected for looking at several.", ""]
+    (serious_a, minor_a), (serious_b, minor_b) = gaps(dir_a, ros_a, judged_a), gaps(dir_b, ros_b, judged_b)
+    if serious_a or serious_b:
+        out += ["## INCOMPLETE: do not read the numbers below", "",
+                "They cover only what happened to finish, and partial judging biases the "
+                "primary measure upwards.", ""] + serious_a + serious_b + minor_a + minor_b + [""]
+    elif minor_a or minor_b:
+        out += ["## Small gaps", "", "A few messages have no complete judgment. Only the "
+                "frustration rows can be affected; every solution was judged.", ""
+                ] + minor_a + minor_b + [""]
+    out += ["## Flags that differ between the runs", ""]
     out += flag_differences(config_a, config_b) or ["None."]
     out += ["", f"Code: A ran at {commits(config_a)}, B at {commits(config_b)}.", ""]
     tasks_a, tasks_b = {ro["task_id"] for ro in ros_a}, {ro["task_id"] for ro in ros_b}
