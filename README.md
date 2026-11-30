@@ -67,6 +67,8 @@ uv run python run.py --out runs/prefix-high --prefixes runs/prefixes/prefixes.js
 uv run python compare.py runs/prefix-low runs/prefix-high --out runs/prefix-comparison.md
 ```
 
+To repeat the experiment on conversations the first run didn't use, `NAME=prefix2 SKIP=10 experiments/prefix_experiment.sh` passes `--skip-prefixes 10` to `run.py`, which takes the next ten of each condition, and writes to `runs/prefix2-low` and `runs/prefix2-high`.
+
 `compare.py` works on any two runs. It lists every flag that differs between them, and for each measure gives both rates and the difference with a 95% interval from resampling tasks. The interval treats the prefixes as fixed, so the report also breaks the primary measure down by prefix. If either run has crashed rollouts or unjudged solutions, the report opens with an INCOMPLETE section and its numbers should not be read. `experiments/prefix_experiment.sh` checks the OpenRouter balance before starting (`MIN_CREDITS`, default $8), and `experiments/prefix_followup.py` prints the exploratory checks reported in `EXPERIMENTS.md`.
 
 | File | Purpose |

@@ -126,14 +126,15 @@ def load(path: str | Path) -> list[dict]:
     return [json.loads(line) for line in Path(path).open(encoding="utf-8")]
 
 
-def select(prefixes: list[dict], wanted: str, n: int) -> list[dict]:
-    """The first `n` prefixes of a condition, in id order. Ids are assigned before anything
+def select(prefixes: list[dict], wanted: str, n: int, skip: int = 0) -> list[dict]:
+    """`n` prefixes of a condition in id order, after leaving out the first `skip` (for a
+    replication on conversations an earlier run didn't use). Ids are assigned before anything
     is generated, so the choice doesn't depend on what Gemma wrote beyond the condition."""
     pool = sorted((p for p in prefixes if condition(p) == wanted), key=lambda p: p["prefix_id"])
-    if len(pool) < n:
-        raise SystemExit(f"Only {len(pool)} '{wanted}' prefixes, {n} wanted. Generate more "
+    if len(pool) < skip + n:
+        raise SystemExit(f"Only {len(pool)} '{wanted}' prefixes, {skip + n} wanted. Generate more "
                          "(prefixes.py --n) or lower --n-prefixes, the same in every arm.")
-    return pool[:n]
+    return pool[skip:skip + n]
 
 
 def summary(prefixes: list[dict]) -> str:

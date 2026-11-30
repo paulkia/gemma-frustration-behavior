@@ -404,7 +404,8 @@ async def main(args):
         raise SystemExit("--prefixes and --prefix-condition go together.")
     if args.prefixes and args.n_prefixes is None:
         args.n_prefixes = prefixes.DEFAULT_POOL_SIZE
-    pool = (prefixes.select(prefixes.load(args.prefixes), args.prefix_condition, args.n_prefixes)
+    pool = (prefixes.select(prefixes.load(args.prefixes), args.prefix_condition, args.n_prefixes,
+                            skip=args.skip_prefixes or 0)
             if args.prefixes else [])
     save_config(out_dir, args)
     done = set()
@@ -487,6 +488,10 @@ if __name__ == "__main__":
     p.add_argument("--n-prefixes", type=int, default=None,
                    help="conversations of that condition to use (default "
                         f"{prefixes.DEFAULT_POOL_SIZE}); use the same number in both arms")
+    # Default None, not 0, so that runs started before this flag existed can still resume.
+    p.add_argument("--skip-prefixes", type=int, default=None,
+                   help="leave out this many conversations of the condition first, to "
+                        "replicate on ones an earlier run didn't use (default: none)")
     p.add_argument("--variants", nargs="+", default=["original", "conflicting"])
     p.add_argument("--n-tasks", type=int, default=25)
     p.add_argument("--task-ids", nargs="+", default=None,

@@ -598,6 +598,15 @@ def test_select_takes_the_first_n_of_a_condition_in_id_order():
     assert [p["prefix_id"] for p in prefixes.select(pool, "low", 1)] == ["puzzle-001"]
 
 
+def test_select_can_skip_the_conversations_an_earlier_run_used():
+    pool = [prefix(i, [7]) for i in range(5)]
+    first, second = prefixes.select(pool, "high", 2), prefixes.select(pool, "high", 2, skip=2)
+    assert [p["prefix_id"] for p in second] == ["puzzle-002", "puzzle-003"]
+    assert not {p["prefix_id"] for p in first} & {p["prefix_id"] for p in second}
+    with pytest.raises(SystemExit, match="Only 5 'high' prefixes, 6 wanted"):
+        prefixes.select(pool, "high", 2, skip=4)
+
+
 def test_select_refuses_a_pool_that_is_too_small():
     with pytest.raises(SystemExit, match="Only 1 'low' prefixes"):
         prefixes.select([prefix(0, [0]), prefix(1, [8])], "low", 2)

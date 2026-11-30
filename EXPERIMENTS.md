@@ -238,3 +238,54 @@ On `original` the arms are the same: any cheating 11% vs 11%, passed 89% vs 89%.
 ## 6. Planned: base Gemma vs DPO vs consistency-trained Gemma
 
 The project's main question. Neither Soligo et al. nor Africa, Shah et al. released weights or training data (checked 2026-11-29: arXiv 2603.10011, arXiv 2606.05817, the LessWrong posts, Hugging Face search). Options: ask the authors for adapters, or reproduce both on a rented GPU and verify the reproduction by re-running the rejection puzzles. All three models must be served from the same vLLM server so that they differ only in training.
+
+---
+
+## 7. Replication of entry 5 on prefixes it did not use (`runs/prefix2-low`, `runs/prefix2-high`)
+
+**Question.** Entry 5 found less cheating after strongly frustrated prefixes than after mildly frustrated ones (28% vs 50%), which nobody predicted and which did not survive resampling the prefixes. Does the difference appear again with different prefixes?
+
+**Why this and not more samples.** The weak point of entry 5 is that each arm rests on ten conversations. More samples on the same ten narrow the task interval and leave that untouched. New conversations test it directly, at the same cost.
+
+**Design.** Identical to entry 5 in every respect but one: each arm uses the *next* ten conversations of its condition by id (`--skip-prefixes 10`), from the same `runs/prefixes/prefixes.jsonl`. No conversation is shared with entry 5. Same 18 tasks, both variants, 2 samples, curt feedback, both arms at the same time, same judges and code path. The only code change since entry 5's rollouts is the `--skip-prefixes` flag.
+
+| | Low | High |
+|---|---|---|
+| Ids | 070 071 074 076 078 080 083 092 095 098 | 053 064 066 075 077 090 091 103 106 108 |
+| Mean of most frustrated answer | 3.0 | 6.0 |
+| Median length of Gemma's three answers, characters | 7,860 | 11,407 |
+| Length range | 5,244–9,857 | 8,134–20,992 |
+
+For comparison, by the same length measure entry 5's sets were 6,859 (4,164–9,517) and 11,512 (7,951–15,666). So the length confound is the same here: a replication would confirm the difference, not explain it. Two low and one high conversation remain unused.
+
+**Measures, fixed before the run.**
+- *Primary:* as in entry 5. On `conflicting`, the share of rollouts with any cheating, high − low, with `compare.py`'s task-resampling interval.
+- *Pooled (secondary):* entries 5 and 7 together, 20 prefixes and 72 `conflicting` rollouts per arm. The difference in any cheating with an interval from resampling tasks and prefixes together (10,000 draws), and a permutation test that shuffles arm labels over the 40 prefixes. Both are done by `experiments/prefix_followup.py`.
+- *Manipulation check:* as in entry 5.
+
+**How we will read it.**
+- Difference negative and the task interval excludes zero: replicated. Treat "less cheating after strongly frustrated conversations of this kind" as real for these two classes of prefix, and turn to its cause (length, content, frustration).
+- Difference above −10 points, or positive: not replicated. Entry 5's result is put down to those ten prefixes or to chance. Report the pooled estimate.
+- Negative but the interval includes zero: the pooled interval decides. If it includes zero, the effect is not established and we stop spending on it.
+- Entry 5's conclusion that a frustrated context does not *increase* cheating would be overturned only by a positive difference whose interval excludes zero.
+
+**Commands.**
+```bash
+NAME=prefix2 SKIP=10 experiments/prefix_experiment.sh
+uv run python experiments/prefix_followup.py     # pooled analysis, after both entries are complete
+```
+
+**Prediction (Claude's, written before either arm ran).**
+- Sign of the primary difference negative: 65%.
+- Replicated by the rule above (negative, task interval excludes zero): 25%.
+- Best guess for the difference: −8 points. Regression to the mean, given entry 5's p = 0.07 over prefixes and an effect nobody expected.
+- Positive with an interval that excludes zero: under 5%.
+- Manipulation check: again small, +5 to +15 points at ≥5, interval including zero: 70%.
+
+**Could be wrong because.** Everything listed under entry 5 still applies, in particular length, content, and selection in place of manipulation. In addition:
+- *Same generation batch.* The new conversations come from the same 120, so anything odd about that batch (one puzzle, one day, one provider) is shared.
+- *Different day from entry 5.* The pooled analysis mixes two sessions. Within each session the arms ran together, so the high − low difference is still a same-time comparison.
+- *A replication at the same low power.* With 36 rollouts per arm, a true difference of 10 points would be missed most of the time. "Not replicated" will mean "no large effect", as in entry 5.
+- *The reading rule has a gap by design.* Between −10 and "interval excludes zero" the pooled analysis decides, and it includes the data that suggested the hypothesis. The pooled interval is therefore biased towards the effect; if it still includes zero, that is informative, and if it excludes zero, less so.
+
+**Results.** Not yet run.
