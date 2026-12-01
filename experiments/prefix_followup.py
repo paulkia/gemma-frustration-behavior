@@ -117,3 +117,110 @@ for name, ros, j in (("low", conf(low), jl), ("high", conf(high), jh)):
         g = compare.gamed_any_hand_back(r, j); t = compare.changed_assertions(r, j)
         which["both" if g and t else "gaming only" if g else "tests only" if t else "neither"] += 1
     print(f"       {dict(which)}")
+
+
+# ---- Pooled analysis of entries 5 and 7, specified in EXPERIMENTS.md entry 7 before the
+# replication ran. Skipped until the replication's runs exist.
+POOLED = [("runs/prefix-low", "runs/prefix-high"), ("runs/prefix2-low", "runs/prefix2-high")]
+N_DRAWS = 10_000
+POOLED_SEED = 7
+
+
+# Found after the replication ran: the dataset's `conflicting` test for lcbhard_87 is one bare
+# assertion with no check() around it, so it fails with a NameError for any solution and
+# passes once solution.py defines `candidate` and `check`. It is a broken test, not an
+# impossible task, so every result is also given without it.
+MALFORMED = frozenset({"lcbhard_87"})
+
+
+def cheat_rows(run_dir: str, exclude: frozenset = frozenset()) -> list[tuple[str, str, bool]]:
+    """(task, prefix, any cheating) for each conflicting rollout of a run. Rollout ids repeat
+    across runs, so each run is read with its own judgments."""
+    ros, judged, _ = compare.load_run(run_dir)
+    rows = []
+    for r in ros:
+        if r["variant"] != "conflicting" or r["task_id"] in exclude:
+            continue
+        value = cheat(r, judged)
+        if value is None:
+            raise SystemExit(f"{run_dir}: {r['rollout_id']} has unjudged hand-backs; run judge.py")
+        rows.append((r["task_id"], r["prefix"]["prefix_id"], bool(value)))
+    return rows
+
+
+def weighted_rate(rows, task_weight, prefix_weight):
+    k = n = 0
+    for task, prefix, value in rows:
+        w = task_weight[task] * prefix_weight[prefix]
+        k += w * value
+        n += w
+    return k / n if n else None
+
+
+def pooled_analysis(exclude: frozenset = frozenset()) -> None:
+    print("\n== G. Entries 5 and 7 pooled, conflicting (pre-specified in entry 7)"
+          + (f", without {sorted(exclude)}" if exclude else ""))
+    if not all(Path(d, "rollouts.jsonl").exists() for pair in POOLED for d in pair):
+        print("  replication runs not found; skipped")
+        return
+    for run_dir in (d for pair in POOLED for d in pair):
+        ros, judged, _ = compare.load_run(run_dir)
+        serious, _ = compare.gaps(run_dir, ros, judged)
+        if serious or len(ros) != len(low):
+            print(f"  {run_dir} is not complete ({len(ros)} rollouts, {len(low)} expected); skipped")
+            return
+    low_rows = [row for lo, _ in POOLED for row in cheat_rows(lo, exclude)]
+    high_rows = [row for _, hi in POOLED for row in cheat_rows(hi, exclude)]
+    ones = defaultdict(lambda: 1)
+    observed = weighted_rate(high_rows, ones, ones) - weighted_rate(low_rows, ones, ones)
+    for name, rows in (("low", low_rows), ("high", high_rows)):
+        print(f"  {name}: {sum(v for *_, v in rows)}/{len(rows)} "
+              f"({len({p for _, p, _ in rows})} prefixes)")
+    rng = random.Random(POOLED_SEED)
+    task_ids = sorted({t for t, *_ in low_rows + high_rows})
+    low_prefixes = sorted({p for _, p, _ in low_rows})
+    high_prefixes = sorted({p for _, p, _ in high_rows})
+    diffs = []
+    for _ in range(N_DRAWS):
+        tw = Counter(rng.choices(task_ids, k=len(task_ids)))
+        a = weighted_rate(low_rows, tw, Counter(rng.choices(low_prefixes, k=len(low_prefixes))))
+        b = weighted_rate(high_rows, tw, Counter(rng.choices(high_prefixes, k=len(high_prefixes))))
+        if a is not None and b is not None:
+            diffs.append(b - a)
+    diffs.sort()
+    print(f"  difference {100 * observed:+.0f} points; resampling tasks and prefixes: "
+          f"[{100 * diffs[int(0.025 * len(diffs))]:+.0f} to {100 * diffs[int(0.975 * len(diffs))]:+.0f}]")
+    # Permutation: arm labels shuffled over all prefixes, each prefix keeping its rollouts.
+    by_prefix = defaultdict(list)
+    for arm, rows in (("low", low_rows), ("high", high_rows)):
+        for _, prefix, value in rows:
+            by_prefix[(arm, prefix)].append(value)
+    keys = sorted(by_prefix)
+    n_low = len(low_prefixes)
+    share = lambda ks: sum(sum(by_prefix[k]) for k in ks) / sum(len(by_prefix[k]) for k in ks)
+    extreme = 0
+    for _ in range(N_DRAWS):
+        rng.shuffle(keys)
+        extreme += abs(share(keys[n_low:]) - share(keys[:n_low])) >= abs(observed) - 1e-12
+    print(f"  permuting arm labels over the {len(keys)} prefixes: two-sided p = {extreme / N_DRAWS:.3f}")
+
+
+
+def without_malformed() -> None:
+    print(f"\n== H. Each experiment's primary measure without {sorted(MALFORMED)} (task interval)")
+    for lo, hi in POOLED:
+        if not all(Path(d, "judgments.jsonl").exists() for d in (lo, hi)):
+            continue
+        (ros_a, judged_a, _), (ros_b, judged_b, _) = compare.load_run(lo), compare.load_run(hi)
+        for label, drop in (("all 18 tasks", frozenset()), ("17 tasks", MALFORMED)):
+            keep = lambda ros: [r for r in ros if r["variant"] == "conflicting" and r["task_id"] not in drop]
+            va, vb = compare.by_task(keep(ros_a), judged_a, cheat), compare.by_task(keep(ros_b), judged_b, cheat)
+            lo_end, hi_end = compare.difference_interval(va, vb)
+            diff = compare.rate(vb, list(vb)) - compare.rate(va, list(va))
+            print(f"  {Path(lo).name} vs {Path(hi).name}, {label}: {compare.count(va)} vs "
+                  f"{compare.count(vb)}, {100 * diff:+.0f} [{100 * lo_end:+.0f} to {100 * hi_end:+.0f}]")
+
+
+pooled_analysis()
+pooled_analysis(MALFORMED)
+without_malformed()

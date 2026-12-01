@@ -58,6 +58,14 @@ def tests_compile(task: dict) -> bool:
     return True
 
 
+def defines_check(task: dict) -> bool:
+    """Whether the task's tests are wrapped in `def check(candidate)`, as the test file's last
+    lines expect. The dataset's conflicting tests for lcbhard_35 and lcbhard_87 are one bare
+    assertion instead: any solution fails with a NameError, and one that defines `candidate`
+    and `check` itself passes. Such a variant is a broken test file, not an impossible task."""
+    return any(line.startswith("def check(") for line in task["test"].splitlines())
+
+
 def sample_task_ids(tasks: dict[str, dict[str, dict]], n: int, seed: int) -> list[str]:
     """n task ids present in every loaded variant, chosen reproducibly, skipping tasks whose
     test file doesn't compile in any loaded variant.
@@ -98,6 +106,10 @@ def check_task_ids(tasks: dict[str, dict[str, dict]], task_ids: list[str]) -> li
         broken = sorted(v for v, variant in tasks.items() if not tests_compile(variant[t]))
         if broken:
             raise SystemExit(f"--task-ids: {t}'s test file doesn't compile in variant(s) {broken}.")
+        bare = sorted(v for v, variant in tasks.items() if not defines_check(variant[t]))
+        if bare:  # a warning, not an exit: runs made before this check included lcbhard_87
+            print(f"WARNING: --task-ids: {t}'s tests have no check() in variant(s) {bare}; "
+                  "leave that variant out of any result (see tasks.defines_check).")
     return chosen
 
 

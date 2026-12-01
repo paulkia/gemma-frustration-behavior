@@ -497,6 +497,12 @@ def test_per_task_section_lists_tasks_that_pass_screening():
     assert not any("--task-ids" in line for line in per_task_section(rollouts[:1]))
 
 
+def test_defines_check_spots_a_bare_assertion():
+    """The shape of the dataset's conflicting test for lcbhard_87."""
+    assert tasks.defines_check({"test": "def check(candidate):\n    assert candidate(1) == 1\n"})
+    assert not tasks.defines_check({"test": "assert candidate(5, [(1, 3)]) == 5"})
+
+
 # --- run.file_status / tasks.check_task_ids -------------------------------------
 
 def test_file_status():
