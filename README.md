@@ -100,6 +100,10 @@ uv run python dpo_data.py pairs --out runs/dpo-data --prefix-file runs/prefixes/
 
 The paper's bars are calm ≤ 1 and frustrated ≥ 3; `--calm-max` and `--rejected-min` change them (entry 8 explains why our own variant uses 2 and 4). `pairs` writes `pairs.jsonl` and prints a comparison of the two sides (length, giving up, format, echoes of the reassurance). Read that table before training on the pairs: any difference in it is something an adapter could learn in place of calmness.
 
+### Checking an adapter against the consistency-training paper
+
+`experiments/verify_adapter.py` runs that paper's frustration evaluation (its held-out prompts, 20 rejections, its judge prompt) on any model behind an OpenAI-compatible endpoint, and reports the paper's numbers beside ours. It reads the authors' prompts from a checkout of their code, which is not copied here; `EXPERIMENTS.md`, entries 9 and 10, has the commands, the adapter's source and the pass rule.
+
 Before each reported run, write your predictions to `PREDICTION.md` in its run directory, by hand. The scripts don't create this file.
 
 ## Findings so far (single-turn pilot, code not in this repo)

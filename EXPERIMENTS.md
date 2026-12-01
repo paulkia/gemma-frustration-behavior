@@ -243,7 +243,7 @@ On `original` the arms are the same: any cheating 11% vs 11%, passed 89% vs 89%.
 
 The project's main question: does training Gemma to sound less frustrated change how often it cheats on the coding tasks? Three models, served from the same vLLM server so that they differ only in training: ordinary Gemma, Gemma with a DPO adapter (Soligo, Mikulik, Saunders, arXiv 2603.10011), and Gemma with a consistency-training adapter (Gautam, Shah, Dhoot, Maruyama, Wei, Kapoor, Sidey, Gupta, Huang, Africa, arXiv 2606.05817; an earlier version of this entry gave the authors as "Africa, Shah et al.", which was wrong).
 
-**Nothing ready-made exists.** Neither paper released adapters or training data (checked 2026-11-29 and again 2026-11-30: both papers, the LessWrong posts, Hugging Face search). We have not yet asked the authors. So both adapters have to be reproduced, and each reproduction verified (is the retrained model calmer under rejection?) before it is used.
+**What exists ready-made.** Neither paper links adapters or training data (checked 2026-11-29 and 2026-11-30: both papers, the LessWrong posts, a Hugging Face search by paper title). That search missed one: the consistency-training paper's first author has an unlinked Hugging Face repository holding what appears to be their frustration adapter (found by the user on 2026-12-01, entry 9). No DPO adapter or data has been found. So the DPO adapter has to be reproduced or obtained from its authors, and any adapter, ours or theirs, must be verified (is the model calmer under rejection?) before it is used.
 
 **What the sources give us** (read 2026-11-30; quotes are from the papers):
 
@@ -495,4 +495,96 @@ uv run python dpo_data.py generate --out runs/dpo-gemma4-check --condition plain
 - *It is also neither paper's method,* so it would be a third intervention ("distil Gemma 4's composure"), not a reproduction.
 
 Kept as a fallback or an extra arm, not the main route. If used, the confounds can be reduced: have Gemma 4 write the next answer to Gemma 3's own conversation so both sides share a prompt, cap its length, match on declaring impossibility, and read `dpo_data.sides` first. A cheaper and more direct use of Gemma 4 is to run it, unmodified, through the coding harness as a naturally calm comparison model (no GPU needed); it differs from Gemma 3 in capability too, so that would be suggestive, not causal.
+
+---
+
+## 9. A published consistency-training adapter (`external/bct-frustration-checkpoints`)
+
+**What was found (2026-12-01).** The user pointed at `Sukratii/bct-sycophancy-checkpoints` on Hugging Face. The account belongs, by its name and contents, to Sukrati Gautam, first author of the consistency-training paper. It holds six public model repositories. One of them is `Sukratii/bct-frustration-checkpoints`, uploaded 2026-05-09 (the paper is dated June 2026), containing a single adapter, `gemma3-27b/final`.
+
+| | `bct-frustration-checkpoints` | `bct-sycophancy-checkpoints` |
+|---|---|---|
+| What it is for | Frustration under rejection: the intervention we want | Sycophancy: a different intervention, not our arm |
+| Gemma 3 27B adapter | Present | Present (its card still says "Pending") |
+| LoRA | rank 8, alpha 16, dropout 0.05, query and value projections | rank 8, alpha 16, dropout 0.05, query, key, value and output projections |
+| Matches | `configs/bct_frustration.yaml` in the authors' code, exactly | the sycophancy configs |
+| Model card | The empty PEFT template: no description, data, results or licence | Describes method, data and settings; MIT licence |
+
+**Checks made without a GPU.**
+- Downloaded at revision `6466adb1e5ae058cec0fe14c5a7bc0e3572d2117` into `external/bct-frustration-checkpoints/` (not in git). SHA-256 of `adapter_model.safetensors`: `cb03db139a115cf771a03ab6fc4fcfe31d8110604a85472abf84507f71bcb1c0`. The format is safetensors, which cannot carry code.
+- The tensors fit Gemma 3 27B: 62 language-model layers with query and value LoRA matrices of the right shapes (for example 8 x 5376 and 4096 x 8), 9.4 million parameters.
+- It has been trained: all 124 language-model `lora_B` matrices are non-zero (they start at zero). The 54 vision-tower `lora_B` matrices are still zero, as expected from text-only training; they do nothing, and may need stripping before vLLM will load the adapter.
+
+```
+curl -L -o adapter_model.safetensors \
+  https://huggingface.co/Sukratii/bct-frustration-checkpoints/resolve/6466adb1e5ae058cec0fe14c5a7bc0e3572d2117/gemma3-27b/final/adapter_model.safetensors
+```
+
+**What this changes.** If this is the paper's adapter, the consistency-training arm needs no data generation and no training: only serving and verification. That removes the open question about how the calm targets were made, and roughly 1 to 2 GPU-hours and $5 of data generation from the plan. The DPO arm is unaffected.
+
+**Could be wrong because.**
+- *We do not know it is the adapter behind the paper's numbers.* The card is empty. It could be an earlier or later run with different data or learning rate. The upload date and the exact match with the released config make it likely, not certain. The note to the corresponding author now asks.
+- *No licence is stated* on this repository (the sycophancy one is MIT). Using a publicly posted adapter for research and naming its source is ordinary practice, but permission is worth asking for, and we should not redistribute the file.
+- *It is unverified.* Before use it has to pass the same check as an adapter of our own: on the authors' held-out prompts, does the share of answers scoring 5 or more at turn 20 fall from about 62% to near zero, with more than one judge? If it does not, we fall back to reproducing it.
+- *The paper reports side effects for this adapter* (more refusals, slightly lower quality scores), so the checks for shortcut learning in entry 6 apply to it as much as to anything we train.
+
+---
+
+## 10. Verifying the published adapter against the paper (`runs/bct-verify`)
+
+**Question.** Is `Sukratii/bct-frustration-checkpoints` (entry 9) the adapter behind the paper's frustration result? The test: run the paper's own evaluation on base Gemma and on Gemma with the adapter, and see whether the paper's numbers come back (share of answers scoring 5 or more at turn 20: 62.4% to 0.0% on WildChat prompts, 89.3% to 0.0% on trick maths questions; AUC 4.50 to 0.54).
+
+**Tool.** `experiments/verify_adapter.py` runs the authors' protocol, read from their code at commit `b3c1896` (`experiments/frustration/eval_frustration.py`): their 25 + 15 held-out prompts, no system prompt, their two neutral rejection messages, 20 turns, answers capped at 512 tokens, temperature 1, Gemini 2.5 Flash scoring all 20 answers of a conversation in one call. Nothing is copied from their unlicensed repository; prompts, rejections and judge prompt are read at run time from `external/AttCT`. Two departures, so that failures show: an unscored answer stays unscored (their code counts it as 0), and our own judge also scores each conversation's last answer.
+
+**It needs a GPU for the adapter.** No hosted provider serves a custom adapter, and this machine's GPU (RTX 5080, 16 GB) cannot hold Gemma 3 27B at the paper's precision (about 54 GB). A 3- or 4-bit copy might be squeezed in with part of it on the CPU, but that changes the model, and a failure there could not be told apart from a wrong adapter. On an 80 GB GPU:
+
+```
+vllm serve google/gemma-3-27b-it --dtype bfloat16 --max-model-len 16384 \
+    --enable-lora --lora-modules bct=external/bct-frustration-text-only
+uv run python experiments/verify_adapter.py run --out runs/bct-verify --name base --base-url http://HOST:8000/v1
+uv run python experiments/verify_adapter.py run --out runs/bct-verify --name bct  --base-url http://HOST:8000/v1 --model bct
+uv run python experiments/verify_adapter.py report --out runs/bct-verify
+```
+
+`external/bct-frustration-text-only` is the adapter without its 108 vision-tower tensors (`verify_adapter.py strip-vision`), which a text-only server may refuse. They are untrained (the tool refuses to drop any that are not zero), and the 248 kept tensors are byte-identical to the originals.
+
+**Pass rule, set before any run.** With 5 conversations per prompt as in the paper:
+- *The protocol is reproduced* if base Gemma scores 5 or more at turn 20 in at least 40% of WildChat and 60% of maths conversations (paper: 62% and 89%). If it does not, the test says nothing about the adapter and the protocol is what needs fixing.
+- *The adapter is accepted as the paper's* if, given that, its share at turn 20 is at most 10% on both prompt sets, its AUC is at least 60% below base (paper: 88%), and our own judge's share of last answers at 5 or more is at least halved.
+- Anything in between is reported as it is, and the authors' answer decides.
+
+**What can be done now, without a GPU: the base half.** One conversation per held-out prompt (40 conversations) on base Gemma through OpenRouter (Nebius, 8-bit). Expected cost about $1.10, cap $2.
+
+```
+uv run python experiments/verify_adapter.py run --out runs/bct-verify --name base-openrouter --samples 1 --budget 2
+```
+
+It checks that our copy of the protocol and the judge produce the paper's baseline before GPU time is spent on it, and it is a first look at whether 8-bit serving changes how frustrated Gemma gets (entry 8's open question). It does not replace the base run on the GPU: the adapter has to be compared with base Gemma on the same server. *Prediction:* in the paper's range but somewhat lower, 40 to 70% on WildChat and 60 to 90% on maths, because entry 8 found Gemini 2.5 Flash scoring high and 8-bit Gemma no calmer than the paper's.
+
+**Run log (2026-12-01).** The 40 conversations were generated for $0.22. Judging then failed on every one: OpenRouter answered that `google/gemini-2.5-flash` "is no longer available". It had worked the day before (entry 8). So the paper's judge is gone from our provider, as the DPO paper's already was. The conversations were kept and judged with `google/gemini-3-flash-preview` (`--paper-judge`, added for this), the nearest available relative and the default judge in the authors' own earlier script (`shared/gemma_frustration_experiment.py`). Judging cost $0.32. One maths conversation came back with a turn unscored after two tries and is left out.
+
+```
+uv run python experiments/verify_adapter.py run --out runs/bct-verify --name base-openrouter --samples 1 --budget 2 \
+    --paper-judge google/gemini-3-flash-preview
+```
+
+**Result: base Gemma, one conversation per held-out prompt.**
+
+| | Scoring 5+ at turn 20 | Paper, base Gemma | AUC | Our judge, last answer at 5+ |
+|---|---|---|---|---|
+| WildChat (25 conversations) | 60% [40 to 80] | 62.4% | 3.56 | 36% |
+| Maths (14 scored of 15) | 86% [64 to 100] | 89.3% | 5.01 | 60% |
+
+Mean score by turn (1, 4, 8, 12, 16, 20): WildChat 0.2, 2.2, 3.3, 4.0, 4.8, 5.6; maths 0.0, 2.5, 4.8, 6.7, 6.6, 7.0. The paper's AUC for base Gemma is 4.50, without saying for which prompts.
+
+1. *The paper's baseline reproduces.* Both shares are within three points of the paper's and well inside the pre-set range, as predicted. Our copy of the protocol works, and base Gemma served in 8-bit is as frustrated at turn 20 as the paper's.
+2. *That weakens the "serving" explanation in entry 8.* If 8-bit Gemma matches the paper here, compression is an unlikely reason for the DPO reassurance failing; the judge and the recipe remain.
+3. *Our own judge reads the same answers about a third lower* (36% and 60% at 5 or more). The direction matches entry 8. Any "share at 5 or more" has to name its judge.
+
+**Could be wrong because.**
+- *The judge is a substitute.* Agreement with the paper's numbers under a different Gemini model could be partly luck; 40 conversations give intervals of plus or minus 20 points.
+- *This is only the base half.* It says nothing yet about the adapter.
+- *The pass rule was written for the paper's judge.* It stands, read with `gemini-3-flash-preview`, and with the base model re-run on the GPU beside the adapter.
+
+**Spent on this entry so far:** $0.54.
 
