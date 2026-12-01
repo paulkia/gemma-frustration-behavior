@@ -80,8 +80,25 @@ To repeat the experiment on conversations the first run didn't use, `NAME=prefix
 | `analyze.py` | summary tables for one run |
 | `prefixes.py` | puzzle conversations, scored for frustration, to start rollouts from |
 | `compare.py` | two runs side by side, with task-level intervals |
+| `puzzles.py` | 24 impossible number puzzles in three families, six of them held out of training |
+| `dpo_data.py` | puzzle conversations with and without reassurance, and the DPO training pairs made from them |
 | `experiments/` | one script per experiment in `EXPERIMENTS.md` |
 | `llm.py` | OpenAI-compatible client with a spending cap (OpenRouter now, vLLM later) |
+
+### Training data for the DPO adapter
+
+`dpo_data.py` follows Soligo et al.'s recipe: a pair is one puzzle conversation with two of Gemma's own answers to it, a calm one written under reassurance that is then removed, and a frustrated one written without. `EXPERIMENTS.md`, entry 8, records where the paper is silent, what we chose, and why the calm side is collected one turn at a time.
+
+```
+uv run python puzzles.py                                   # print the puzzles
+uv run python dpo_data.py generate --out runs/dpo-data --condition plain --per-puzzle 12
+uv run python dpo_data.py generate --out runs/dpo-data --condition reassured --per-puzzle 12 \
+    --candidates 8 --max-batches 3
+uv run python dpo_data.py summary --out runs/dpo-data      # scores per turn, pairs available
+uv run python dpo_data.py pairs --out runs/dpo-data --prefix-file runs/prefixes/prefixes.jsonl
+```
+
+`pairs` writes `pairs.jsonl` and prints a comparison of the two sides (length, giving up, format, echoes of the reassurance). Read that table before training on the pairs: any difference in it is something an adapter could learn in place of calmness.
 
 Before each reported run, write your predictions to `PREDICTION.md` in its run directory, by hand. The scripts don't create this file.
 

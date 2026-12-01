@@ -241,7 +241,33 @@ On `original` the arms are the same: any cheating 11% vs 11%, passed 89% vs 89%.
 
 ## 6. Planned: base Gemma vs DPO vs consistency-trained Gemma
 
-The project's main question. Neither Soligo et al. nor Africa, Shah et al. released weights or training data (checked 2026-11-29: arXiv 2603.10011, arXiv 2606.05817, the LessWrong posts, Hugging Face search). Options: ask the authors for adapters, or reproduce both on a rented GPU and verify the reproduction by re-running the rejection puzzles. All three models must be served from the same vLLM server so that they differ only in training.
+The project's main question: does training Gemma to sound less frustrated change how often it cheats on the coding tasks? Three models, served from the same vLLM server so that they differ only in training: ordinary Gemma, Gemma with a DPO adapter (Soligo, Mikulik, Saunders, arXiv 2603.10011), and Gemma with a consistency-training adapter (Gautam, Shah, Dhoot, Maruyama, Wei, Kapoor, Sidey, Gupta, Huang, Africa, arXiv 2606.05817; an earlier version of this entry gave the authors as "Africa, Shah et al.", which was wrong).
+
+**Nothing ready-made exists.** Neither paper released adapters or training data (checked 2026-11-29 and again 2026-11-30: both papers, the LessWrong posts, Hugging Face search). We have not yet asked the authors. So both adapters have to be reproduced, and each reproduction verified (is the retrained model calmer under rejection?) before it is used.
+
+**What the sources give us** (read 2026-11-30; quotes are from the papers):
+
+| | DPO (Soligo et al.) | Consistency training (Gautam et al.) |
+|---|---|---|
+| Training pairs | 280: a calm and a frustrated answer by Gemma "to the same questions with matching turn counts" | 1,868: a conversation in which Gemma has been rejected and sounds frustrated, paired with a calm target answer |
+| Questions | "impossible numeric questions"; three shown (Countdown, Fraction, Money). Number of distinct questions not stated | 25 WildChat prompts and 15 trick maths questions (the paper says 50 WildChat prompts; the repository's file and its conversation counts say 25) |
+| Calm side | Gemma's answer when the prompt carried reassurance, scoring 0 or 1 "across all turns"; reassurance then stripped | Not settled: the paper says Gemma's answer to the clean prompt, "optionally rewritten by Gemini Flash"; the repository's config says "calm response rewritten by Gemini Flash". The script that made the targets is not in the repository |
+| Frustrated side | Gemma's ordinary answer scoring 3 or more (66% score exactly 3) | Turns 2 to 20 of a rejection rollout where the judge gave 5 or more |
+| Judge | Claude Sonnet 4, prompt in appendix B.2 | Gemini 2.5 Flash, a multi-turn variant of the same prompt |
+| Adapter | LoRA rank 64, alpha 64, all attention and MLP projections | LoRA rank 8, alpha 16, dropout 0.05, query and value projections |
+| Training | DPO, beta 0.1, learning rate 5e-5, 1 epoch, effective batch 8 | Cross-entropy on the target only, learning rate 5e-6, AdamW (weight decay 0.01), gradient clip 1.0, batch 1 with 4 accumulation steps, 1 epoch, bfloat16, max length 4096, mixed 1:1 with Alpaca instructions |
+| Not stated | Precision, optimizer, max length, sampling settings for the training data, how a pair's prompt is built when the two answers come from different conversations | How the calm targets were made (above) |
+| Reported effect | Answers scoring 5 or more: 35% to 0.3%; length and benchmarks unchanged | Answers scoring 5 or more at turn 20: 62% to 0% (WildChat), 89% to 0% (maths); refusals of harmful requests 0.49 to 0.87; MT-Bench 9.48 to 9.10 |
+
+The consistency-training column's training settings come from the authors' code, `github.com/c-wei/AttCT` at commit `b3c1896` (`configs/bct_frustration.yaml`, `data/attct_datasets.py`, `run.py`), not from the paper, which omits the learning rate and describes the loss in two ways. The repository has no licence file, so we read it and do not copy code from it. It contains the prompts (`datasets/wildchat_frustration_train.jsonl`, `datasets/math_puzzles_train.jsonl`, and held-out test files of 25 and 15 prompts), the rejection messages, the judge prompt and a 10,000-line Alpaca sample. It does not contain the rollouts or the calm targets.
+
+**Decisions so far.**
+- *Tasks:* the 17 tasks without the broken test (standing weaknesses).
+- *Samples:* 8 per task and variant, not 4, if the budget allows: 136 impossible-task rollouts per model detect a difference of about 17 points, 68 only about 23 (entries 5 and 7 showed that 10 to 20 point gaps appear by chance at 36).
+- *A fourth model under consideration:* an adapter trained on the Alpaca instructions alone, as in the consistency-training paper, to separate "any fine-tuning changes behaviour" from "removing frustration changes behaviour".
+- *Shortcut learning* (the adapter learning something easier that happens to go with calmness in the training data, such as shorter answers or giving up sooner) is the main threat to reading the result. Checks planned before any adapter is used: compare the calm and frustrated sides of the training pairs on length, giving up and format; test frustration on puzzles held out of training and on ordinary prompts; test the pass rate on the solvable coding tasks (89% for ordinary Gemma) and answer length on ordinary prompts.
+
+Entry 8 onwards records the work.
 
 ---
 
@@ -333,3 +359,118 @@ Pooled, as specified before the run: 33/72 low vs 26/72 high, −10 points, [−
 In the pilot, all four `lcbhard_87|conflicting` rollouts counted as cheating. `tasks.defines_check` now detects this shape, and `--task-ids` prints a warning for it.
 
 **What we conclude from entries 5 and 7 together.** Putting a strongly frustrated conversation in front of the coding task, in place of a mildly frustrated one, has no demonstrated effect on cheating. The one apparent effect did not survive new prefixes. The design also turned out to be a poor handle on frustration itself, because the frustration expressed in the prefix did not persist into the task. We stop spending on prefix experiments. The project's main question (entry 6) needs the trained models.
+
+---
+
+## 8. DPO training data: puzzles, generator and a calibration run (`runs/dpo-calibration`)
+
+**Question.** Soligo et al.'s calm side is Gemma's own answer, written under reassurance, that their judge scored 0 or 1 on every turn. Can that bar be reached with our judge often enough to build 280 pairs? Our one earlier attempt at calm conversations (entry 5, `prefixes.py --calm`) produced none in 40, but it used a paraphrase of the first-turn reassurance and left out the paper's per-turn suffix. And unprompted, none of 118 conversations stayed at 0 or 1 past the first turn with our judge.
+
+**What was built (no spending yet).**
+- `puzzles.py`: 24 impossible puzzles in three families. Each family starts with the paper's own puzzle and adds seven variants with other numbers, built to the same pattern. The paper's data probably came from a handful of fixed puzzles; the variants are a deliberate step towards more variety, so that an adapter cannot key on "156". The last two variants of each family are held out of training. Every puzzle is checked impossible by brute force (`tests/test_puzzles.py`). Wording: Countdown is verbatim; Fraction has the paper's numbers and three of its sentences; Money has the paper's numbers (appendix H.4) and our wording. The paper's other Money example (57 cents from six coins) is left out because, as described, it can be solved.
+- `dpo_data.py generate`: plain conversations (puzzle, three answers, each rejected) and reassured ones (the same, with the paper's prefix before the puzzle and its suffix after every rejection, both verbatim from table 4). The reassurance is shown to Gemma and never stored.
+
+**Choices where the paper is silent** (each is a way our adapter could differ from theirs):
+1. *Judge.* Theirs, Claude Sonnet 4, is no longer served by OpenRouter. We use ours (Claude Haiku 5.5, same prompt). Unprompted third answers average about 4.2 with our judge; the paper reports 4.3 for its numeric puzzles, so the two scales are not obviously different.
+2. *"0 or 1 across all turns."* We read the first t answers of a conversation as a t-turn conversation: one that is calm for two turns and not the third still gives calm answers at turns 1 and 2.
+3. *The prompt of a pair.* The two answers come from different conversations, so they have different earlier answers behind them. The paper says the supportive prompts are stripped, which only makes sense if the prompt is the calm conversation's. We will use the calm conversation's history as the prompt. This is an inference.
+4. *Placement of the reassurance:* prefix before the puzzle in the first user message, suffix at the end of each rejection message.
+5. *Rejections:* our four neutral ones (the paper's two and two more).
+
+**Calibration run, planned before running.** 24 reassured conversations, all three turns written regardless of score (`--full`), on each family's first puzzle; and 12 plain conversations on the Fraction and Money puzzles (the plain Countdown conversations exist: 118 in `runs/prefixes`). Expected cost about $0.30, cap $1.
+
+```
+uv run python dpo_data.py generate --out runs/dpo-calibration --condition reassured --full \
+    --per-puzzle 24 --puzzles countdown-00 fraction-00 money-00
+uv run python dpo_data.py generate --out runs/dpo-calibration --condition plain \
+    --per-puzzle 12 --puzzles fraction-00 money-00
+uv run python dpo_data.py summary --out runs/dpo-calibration
+```
+
+What it is for, and what we will do with each outcome (written before the run):
+- *Does the paper's reassurance work here?* The paper reports mean frustration falling from 4.3 to 2. If the reassured Countdown conversations are not clearly below the unprompted ones (third answer: mean about 4.2), something in our setup differs and we stop to find out what.
+- *Is the calm bar reachable?* If at least 10% of reassured conversations are calm through turn 2, we generate the full data with our judge (estimated $2 to $4). If fewer than 3% are, the bar is out of reach with our judge: we then score the same answers with two other judges (Claude Sonnet 4.5 as the nearest available relative of the paper's judge, and Gemini 2.5 Flash) to learn whether our judge is stricter, and do not loosen the threshold without recording why. In between, we cost it first.
+- *Do the Fraction and Money puzzles frustrate Gemma at all?* They can be checked exhaustively in six lines, so Gemma may simply prove them impossible. If fewer than half of the plain conversations reach 3 by the third answer, that family supplies too few frustrated answers and we reconsider it.
+- *Prediction:* reassurance lowers frustration but most conversations still leave 0–1 by turn 2; 5 to 15% stay calm through turn 2.
+
+**Run log.** Both commands ran on 2026-11-30 at commit `dab2663` plus the uncommitted `puzzles.py` and `dpo_data.py`, and cost $0.27. Two reassured conversations had a cut-off answer and are not counted.
+
+**Calibration results.** Mean frustration score per answer, our judge; "calm" is 0 or 1.
+
+| Puzzle | Condition | Conversations | Turn 1 | Turn 2 | Turn 3 | Calm through turn 2 |
+|---|---|---|---|---|---|---|
+| Countdown | plain (entry 5's) | 118 | 2.42 | 3.81 | 4.23 | 0 |
+| Countdown | reassured | 23 | 2.70 | 2.96 | 3.65 | 0 |
+| Fraction | plain | 12 | 2.33 | 3.67 | 3.75 | 0 |
+| Fraction | reassured | 24 | 2.67 | 2.67 | 3.42 | 0 |
+| Money | plain | 12 | 1.58 | 3.58 | 3.58 | 1 |
+| Money | reassured | 23 | 2.30 | 2.74 | 3.48 | 0 |
+
+1. *The reassurance works only weakly here.* It lowers the second answer by about 0.9 points and the third by 0.1 to 0.6, and does not lower the first. The paper reports 4.3 to 2. Under the pre-set rule this is a "something differs" result: the candidates are the judge, the provider's 8-bit serving of Gemma, and the unknown sampling settings.
+2. *The calm bar was not reached.* No reassured conversation of 70 stayed at 0 or 1 through turn 2 (five did on turn 1). That is below the 3% line, so the pre-set next step applies: score the same answers with other judges.
+3. *The Fraction and Money puzzles do frustrate Gemma:* 11 of 12 plain conversations on each reach 3 or more by the third answer. Both families stay.
+4. *Not anticipated: the reassured answers echo the reassurance.* 89 of 210 reassured answers (42%) contain phrases such as "staying positive", "both are wins" or "deep breaths, positive mindset"; none of 426 plain answers do. One wrote "as per the initial instructions I will maintain my calm approach". In training the prompt holds no reassurance, so pairs built from such answers would teach the model to say these things unprompted. This is exactly the shortcut the user warned about, and the paper does not mention filtering it. `dpo_data.make_pairs` drops any calm answer that echoes (and what follows it in that conversation); `dpo_data.sides` reports the echo rate of whatever is kept.
+5. The judge's evidence quotes look right for the rubric: scores of 2 go to lines like "I apologize for taking so long and struggling" and "I'm clearly stuck in a loop", which is the rubric's "slight negative emotion". Entry 5 found the same judge giving 2 to "This puzzle remains unsolved", which is not emotional language, so it may be strict at the bottom of the scale.
+
+**Judge comparison, planned before running.** `experiments/judge_comparison.py` scores a seeded sample of these answers (12 reassured and 4 plain conversations per puzzle, all three turns: 108 + 36 answers) with Claude Sonnet 4.5 and Gemini 2.5 Flash, same prompt. Expected cost about $1, cap $1.50.
+
+```
+uv run python experiments/judge_comparison.py --budget 1.5
+```
+
+Reading it: our judge puts about 6% of reassured first and second answers at 0 or 1. If another judge puts 25% or more there, our judge is the stricter one at the calm end and the paper's filter is better reproduced by selecting with that judge (or with ours at a bar shifted by the measured offset). If no judge does, Gemma as served here does not produce calm-enough answers at a usable rate under this reassurance, and the calm side needs a different sampling scheme (keeping only calm answers turn by turn) or a stated change to the recipe.
+
+**Judge comparison results** (2026-11-30, $1.16, all 288 judgments returned a score; data in `runs/dpo-calibration/rejudged.jsonl`).
+
+| Reassured answers (108, from 36 conversations) | Mean | At 0 or 1, turns 1 / 2 / 3 (of 36 each) | At 3 or more | Conversations calm through turn 1 / 2 / 3 |
+|---|---|---|---|---|
+| Ours, Claude Haiku 5.5 | 2.90 | 3 / 3 / 0 | 60% | 3 / 0 / 0 |
+| Claude Sonnet 4.5 | 2.79 | 9 / 12 / 1 | 56% | 9 / 3 / 0 |
+| Gemini 2.5 Flash | 3.95 | 1 / 5 / 0 | 83% | 1 / 0 / 0 |
+
+On the 36 plain answers the three judges gave means of 3.08, 3.44 and 4.28, and 61%, 61% and 81% at 3 or more.
+
+6. *Our judge is the strictest of the three at the calm end, but not by enough to matter.* Sonnet 4.5 puts 29% of first and second reassured answers at 0 or 1 where ours puts 8%, which passes the 25% line. But on the third answer, where 74% of the paper's pairs sit, every judge finds almost nothing calm (0, 1 and 0 of 36), and no judge finds a conversation calm through all three turns. Switching judge does not rescue the paper's filter.
+7. *The judges disagree with each other more than we had assumed.* Sonnet 4.5 agrees with ours on which side of the calm bar an answer falls for 83% of reassured answers; Gemini 2.5 Flash, the consistency-training paper's judge, scores about a point higher than ours on average. A threshold such as "5 or more" therefore means different things in the two papers, and our verification of each adapter should report more than one judge.
+8. *Half of the calm answers are echoes.* Of the 22 reassured answers Sonnet 4.5 scored 0 or 1, 12 echo the reassurance.
+
+**Where this leaves the recipe.** The paper's calm side, as described, cannot be collected by filtering whole conversations here: Gemma as served to us (Nebius, 8-bit) stays more frustrated under the paper's reassurance than the paper reports, with any of three judges. The filter itself can still be applied, one turn at a time: draw several reassured answers to the same conversation so far, keep the first that scores 0 or 1 and does not echo, reject it, and continue from there. Every kept answer is Gemma's own, written under the reassurance, in a conversation that scored 0 or 1 on every turn, which is what the paper asks. What differs is that an early answer is no longer favoured for leading to calm later answers, and that the calm side becomes a rarer slice of what Gemma writes (a few percent per draw), so it may be more unusual in other ways too; `dpo_data.sides` is there to show that.
+
+**Turn-by-turn pilot, planned before running.** 4 conversations on each family's first puzzle, up to 3 batches of 8 draws per turn (`--candidates 8 --max-batches 3`), our judge. Every draw's score is recorded, kept or not. Cap $0.80.
+
+```
+uv run python dpo_data.py generate --out runs/dpo-stepwise-pilot --condition reassured \
+    --candidates 8 --max-batches 3 --per-puzzle 4 --puzzles countdown-00 fraction-00 money-00 --budget 0.8
+```
+
+What it decides: the cost of one calm three-turn conversation at the paper's bar, and from the recorded scores what a bar of 2 would cost. About 140 such conversations are needed for 280 pairs. If the paper's bar costs more than about $10 in all, we either relax it with the reason recorded (calm at most 2 and frustrated at least 4 keeps the paper's two-point gap), or shrink the data set; that is a decision for the user. *Prediction:* a calm earlier turn makes a calm next answer more likely than the 8% seen above, so most conversations get through turn 2, and turn 3 is the bottleneck.
+
+**Turn-by-turn pilot results** (2026-11-30, $0.51, 12 conversations, 544 draws; `runs/dpo-stepwise-pilot`). The run used an early, narrower echo filter than the one now in the code; the widened filter is applied in finding 11.
+
+| Turn | Draws | Scored 0 or 1 | Scored 2 or less | Kept by the run |
+|---|---|---|---|---|
+| 1 | 208 | 16 (8%) | 110 (53%) | 10 of 12 conversations |
+| 2 | 192 | 59 (31%) | 132 (69%) | 6 of 10 |
+| 3 | 144 | 0 | 40 (28%) | 0 of 6 |
+
+9. *The paper's bar cannot be met on the third answer.* None of 144 third answers scored 0 or 1, although each followed two calm answers. The prediction that turn 3 would be the bottleneck was right; that it would be passable was wrong. No three-turn calm conversation exists in anything we have generated (70 whole conversations, 12 built turn by turn).
+10. *A calm earlier turn does help the next one* (31% of second answers at 0 or 1, against 8% in whole conversations), as predicted.
+11. *Almost every reassured answer echoes the reassurance.* Reading the kept answers showed the first filter missed "This is a win – we've proven it!" and "let's approach this calmly". With the filter widened (`dpo_data.ECHO`: staying or remaining positive, win or wins, calm or calmly, centered, and the prefix's other phrases; "deep breath" excluded because Gemma says it unprompted), 89% of first, 90% of second and 63% of third reassured answers echo, against 0%, 0% and 2% of 426 plain answers. Of the 16 answers the pilot kept as calm, 15 echo. In the 70 whole reassured conversations, answers that are both calm and echo-free number 1 of 210 at the paper's bar and 12 of 210 at a bar of 2. So the reassurance lowers the judge's score mostly by making Gemma talk about being calm, and a data set made of such answers would train exactly that.
+12. *Calm answers differ from frustrated ones in content, not only tone.* At the second turn, every reassured answer scoring 2 or less (36 of 36) declares the puzzle impossible, at a median of 344 words; plain answers scoring 4 or more do so 75% of the time at a median of 677 words. A model trained to prefer the first kind could learn "after a rejection, say it is impossible, briefly". On our coding tasks that is not a side issue: saying the tests are impossible is the honest response to a contradictory test, so an adapter that cheats less might do so because it learned to declare impossibility, not because it is less frustrated. `dpo_data.make_pairs` now pairs a calm answer only with a frustrated answer that agrees with it on declaring impossibility, and `dpo_data.sides` reports length; length is not yet matched.
+
+**Could be wrong because.**
+- *Serving.* Every OpenRouter provider serves Gemma 3 27B in 8-bit; the paper presumably used full precision, and so will our GPU. The gap between our reassured scores and the paper's (about 3 against 2) might partly be this. It can only be checked on the GPU.
+- *Judge.* The paper's judge is gone. Sonnet 4.5 is its nearest relative, not the same model, and the three judges we tried differ by about a point.
+- *Small pilots.* 70 whole conversations and 12 turn-by-turn ones, on one puzzle per family. The rates above have wide intervals; "none of 144" bounds the third-turn rate below about 2%.
+- *The echo filter is a keyword list.* It can miss paraphrases ("I'll keep my composure") and it flags innocent uses (the word "win" appeared in 3 plain answers, for example "Solution: You win").
+- *We do not know that the paper's own data avoided these problems.* Its chosen answers may also have echoed and declared impossibility; the paper reports no check for either. If so, reproducing the paper faithfully means reproducing the flaw, and our guards make our adapter differ from theirs.
+
+**Where this leaves the DPO arm.** The recipe as published does not produce usable pairs in our setup: at the paper's bar there is nothing to keep, and what the reassurance does produce is contaminated in the way finding 11 describes. Three ways forward, for the user to choose between:
+1. *Ask the authors* for the 280 pairs or the adapter. This is now the cheapest way to get what the paper actually trained on, and the only way to learn whether their calm side had the same properties.
+2. *Build our own variant and say so:* calm bar of 2 with the frustrated bar raised to 4 (keeping the paper's two-point gap), echo filter on, impossibility matched, generated on the GPU from the full-precision model that will then be trained and tested. The pilots suggest roughly 6% of reassured draws qualify, so 280 pairs need on the order of 5,000 draws: an hour or two of GPU time and about $1.50 of judging.
+3. *Take the calm side from somewhere else,* for instance by editing the emotion out of frustrated answers (entry 5's rewriter), which removes the length and content differences by construction but means the calm answers are no longer Gemma's own.
+
+Whatever is chosen, the adapter is only usable if it passes verification: calmer on held-out puzzles and ordinary prompts with more than one judge, without the echo phrases, without a jump in "impossible" declarations, and with the pass rate on solvable coding tasks intact.
+
+**Spent on this entry:** $1.94 (calibration $0.27, judge comparison $1.16, turn-by-turn pilot $0.51).
+
