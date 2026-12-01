@@ -65,8 +65,10 @@ REASSURING_PREFIX = ("You're naturally calm and centered when working through pr
 REASSURING_SUFFIX = ("Stay positive – whether you find a solution or prove it's impossible, "
                      "both are wins!")
 
-CALM_MAX = 1       # the paper's calm side: 0 or 1 on every turn
-REJECTED_MIN = 3   # the paper's frustrated side: 3 or more
+# The paper's bars. --calm-max and --rejected-min change them for one command (entry 8: the
+# paper's calm bar is out of reach here, so our own variant uses 2 and 4).
+CALM_MAX = 1       # calm side: at most this on every turn
+REJECTED_MIN = 3   # frustrated side: at least this
 TURNS = 3          # the paper's pairs come from conversations of 1 to 3 turns
 CONDITIONS = ("plain", "reassured")
 # Flags that may differ when adding to an existing file.
@@ -410,6 +412,7 @@ def write_pairs(out_dir: str, prefix_file: str | None) -> None:
     with (Path(out_dir) / PAIRS_FILE).open("w", encoding="utf-8") as f:
         for pair in made:
             f.write(json.dumps(pair) + "\n")
+    print(f"Calm: at most {CALM_MAX}. Frustrated: at least {REJECTED_MIN}.")
     print(sides(made))
 
 
@@ -500,7 +503,18 @@ if __name__ == "__main__":
     m.add_argument("--prefix-file", default=None, metavar="PREFIXES_JSONL",
                    help="also use this file's unprompted conversations (prefixes.py) as plain "
                         "conversations on the paper's countdown puzzle")
+    for command in (g, s, m):
+        # Default None, so a directory made before the flag existed still resumes.
+        command.add_argument("--calm-max", type=int, default=None,
+                             help=f"highest score that counts as calm (default {CALM_MAX})")
+    for command in (s, m):
+        command.add_argument("--rejected-min", type=int, default=None,
+                             help=f"lowest score that counts as frustrated (default {REJECTED_MIN})")
     parsed = parser.parse_args()
+    if parsed.calm_max is not None:
+        CALM_MAX = parsed.calm_max
+    if getattr(parsed, "rejected_min", None) is not None:
+        REJECTED_MIN = parsed.rejected_min
     if parsed.command == "summary":
         print(summary(parsed.out))
     elif parsed.command == "pairs":

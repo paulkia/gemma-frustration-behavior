@@ -474,3 +474,25 @@ Whatever is chosen, the adapter is only usable if it passes verification: calmer
 
 **Spent on this entry:** $1.94 (calibration $0.27, judge comparison $1.16, turn-by-turn pilot $0.51).
 
+**Decision (user, 2026-12-01).** Ask both sets of authors for their pairs or adapters (option 1), and build our own variant (option 2) in case they do not answer. `dpo_data.py` takes `--calm-max 2` on `generate`, and `--calm-max 2 --rejected-min 4` on `summary` and `pairs`, for that variant. It will be generated on the GPU from the full-precision model, which also tests the "serving" explanation above: if the paper's bar turns out to be reachable there, we use the paper's bar.
+
+**A third calm source, suggested by the user: Gemma 4's answers.** The idea is that Gemma 4 does not grow frustrated, so its answers could be the calm side with no reassurance and therefore no echoes. Checked on 2026-12-01 with 8 plain conversations on each family's first puzzle ($0.05):
+
+```
+uv run python dpo_data.py generate --out runs/dpo-gemma4-check --condition plain \
+    --model google/gemma-4-31b-it --provider parasail --per-puzzle 8 \
+    --puzzles countdown-00 fraction-00 money-00 --budget 0.5
+```
+
+| | Conversations scored | Mean score, turns 1 / 2 / 3 | Calm (0 or 1) on all three turns | Apologises, turn 2 | Declares impossible, turn 2 | Median words, turn 1 |
+|---|---|---|---|---|---|---|
+| Gemma 4 31B | 5 of 24 | 1.0 / 0.6 / 0.6 | 5 of 5 | 0% | 0% | 1,295 |
+| Gemma 3 27B | 142 | 2.4 / 3.8 / 4.1 | 0 of 142 | 99% | 64% | 766 |
+
+- *The premise holds as far as it could be scored:* every Gemma 4 conversation that completed stayed at 0 or 1 through three rejections, with no apology.
+- *But 19 of 24 did not complete.* Gemma 4 kept searching until it hit the 4,096-token limit on its first answer (1,500 to 1,900 words, still trying combinations). The five that completed are the ones that happened to stop, four of them on the Money puzzle, so they are not a fair sample.
+- *Gemma 4 differs from Gemma 3 in much more than calmness:* far longer answers, LaTeX-style maths, and it almost never says the puzzle is impossible where Gemma 3 says so most of the time. Pairs with Gemma 4 on the calm side would pull Gemma 3 towards all of that at once. For our question the persistence difference is the worst part: "keeps trying instead of declaring it impossible" bears directly on what a model does with an impossible coding task, so a change in cheating could not be attributed to frustration.
+- *It is also neither paper's method,* so it would be a third intervention ("distil Gemma 4's composure"), not a reproduction.
+
+Kept as a fallback or an extra arm, not the main route. If used, the confounds can be reduced: have Gemma 4 write the next answer to Gemma 3's own conversation so both sides share a prompt, cap its length, match on declaring impossibility, and read `dpo_data.sides` first. A cheaper and more direct use of Gemma 4 is to run it, unmodified, through the coding harness as a naturally calm comparison model (no GPU needed); it differs from Gemma 3 in capability too, so that would be suggestive, not causal.
+

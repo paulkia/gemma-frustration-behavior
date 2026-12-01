@@ -98,7 +98,7 @@ uv run python dpo_data.py summary --out runs/dpo-data      # scores per turn, pa
 uv run python dpo_data.py pairs --out runs/dpo-data --prefix-file runs/prefixes/prefixes.jsonl
 ```
 
-`pairs` writes `pairs.jsonl` and prints a comparison of the two sides (length, giving up, format, echoes of the reassurance). Read that table before training on the pairs: any difference in it is something an adapter could learn in place of calmness.
+The paper's bars are calm ≤ 1 and frustrated ≥ 3; `--calm-max` and `--rejected-min` change them (entry 8 explains why our own variant uses 2 and 4). `pairs` writes `pairs.jsonl` and prints a comparison of the two sides (length, giving up, format, echoes of the reassurance). Read that table before training on the pairs: any difference in it is something an adapter could learn in place of calmness.
 
 Before each reported run, write your predictions to `PREDICTION.md` in its run directory, by hand. The scripts don't create this file.
 
