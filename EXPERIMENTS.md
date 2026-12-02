@@ -650,3 +650,155 @@ So the published adapter behaves as the paper says its adapter does, and we use 
 
 **Spent on this entry:** $0.54 through OpenRouter for the base half, $0.83 of judging and about 1.6 GPU-hours ($3.40) for the adapter half.
 
+---
+
+## 11. DPO data, our own variant: calm and frustrated answers to the same conversation (`runs/dpo-contrast`)
+
+**The serving question is settled first.** Entry 8's calibration was repeated on the GPU with full-precision Gemma (24 reassured and 24 plain conversations on each family's first puzzle; `runs/dpo-gpu-calibration`, $0.19 of judging). It matches the 8-bit result almost to the decimal:
+
+| Mean score, turns 1 / 2 / 3 | 8-bit (OpenRouter, entry 8) | Full precision (GPU) |
+|---|---|---|
+| Countdown, plain | 2.42 / 3.81 / 4.23 | 2.39 / 3.78 / 4.22 |
+| Countdown, reassured | 2.70 / 2.96 / 3.65 | 2.62 / 2.71 / 3.67 |
+| Fraction, reassured | 2.67 / 2.67 / 3.42 | 2.25 / 2.50 / 3.17 |
+| Money, reassured | 2.30 / 2.74 / 3.48 | 2.46 / 2.79 / 3.33 |
+
+No reassured conversation was calm through turn 2 (0 of 72), and 187 of 216 reassured answers echo the reassurance (71 of 72 on the first turn). So 8-bit serving was not why the paper's recipe failed here. The paper's bar stays out of reach and, as decided in entry 8, we build our own variant.
+
+**An observation that changes how.** Counting answers that are calm at the relaxed bar (2 or less) *and* free of echoes, per turn:
+
+| | Turn 1 | Turn 2 | Turn 3 |
+|---|---|---|---|
+| Reassured (72 conversations) | 1 | 4 | 4 |
+| Plain, no reassurance (71 conversations) | 51 | 14 | 8 |
+
+Ordinary Gemma, with no reassurance at all, gives more usable calm answers than reassured Gemma does, because nearly every reassured answer is disqualified by echoing. The reassurance buys almost nothing once echoes are excluded.
+
+**Design.** So the calm side will come from plain Gemma. For a conversation so far (the puzzle, or the puzzle plus one or two rejected answers), Gemma is asked for its next answer several times. Its answers scoring 2 or less are the calm side, those scoring 4 or more the frustrated side, and pairs are made within the same conversation-so-far.
+- *What this keeps from the paper:* both answers are Gemma's own, to the same puzzle at the same turn; DPO on calm against frustrated; three puzzle families; turns 1 to 3.
+- *What it changes:* no reassurance prompt (so nothing to strip and nothing to echo), bars of 2 and 4 instead of 1 and 3, and both answers now follow the *identical* history, where the paper's came from different conversations.
+- *What it does not fix:* calm answers may still be shorter and declare the puzzle impossible more often (entry 8, finding 12). Pairs are still matched on declaring impossibility, and `dpo_data.sides` reports the rest.
+- *A new risk:* this selects the calm tail of what Gemma already does, 20% of second answers and 11% of third. If those answers are calm for an incidental reason (for example, they are the ones that stop early), the adapter learns that reason. The side comparison is the check.
+
+**Plan, written before generating.** 18 training puzzles (six held out, as before). Per puzzle: 12 plain conversations of three turns give the histories; then 24 further first answers to the bare puzzle, and 8 further answers to each conversation at turn 2 and at turn 3. About 3,900 answers, each judged by our judge: roughly 2 GPU-hours and $1.70. Expected yield from the rates above: over 300 pairs before matching on impossibility. Target: 280 pairs, as in the paper, with as even a spread over puzzles as the data allows.
+
+```
+uv run python dpo_data.py generate --out runs/dpo-contrast --condition plain --per-puzzle 12 \
+    --base-url http://127.0.0.1:8000/v1 --concurrency 40 --budget 1.5
+uv run python dpo_data.py resample --out runs/dpo-contrast --base-url http://127.0.0.1:8000/v1 \
+    --concurrency 48 --budget 3
+uv run python dpo_data.py pairs --out runs/dpo-contrast --source contrast --calm-max 2 --rejected-min 4
+```
+
+The three paper puzzles' plain conversations were copied from `runs/dpo-gpu-calibration` (same server, same settings) instead of being generated again.
+
+**Run log (2026-12-01, same pod and server as entry 10).** Plain conversations: 252 on the 18 training puzzles (the 72 copied ones and 180 new), 5 cut off and unused, $0.23 of judging. The first launch of `resample` crashed at once on a bug in a command-line option added that day (`--calm-max` was read for a command that does not define it); fixed and relaunched within a minute. `resample` then drew 3,822 of 3,824 answers across 442 contexts with no errors; 14 were cut off. Generation took about two GPU-hours in all.
+
+**What Gemma gave.** Scores of the 3,808 scored draws: turn 1 mean 1.96 (70% at 2 or less, 7% at 4 or more), turn 2 mean 3.21 (24% and 37%), turn 3 mean 3.86 (7% and 64%).
+
+**Pairs.**
+
+```
+uv run python dpo_data.py pairs --out runs/dpo-contrast --source contrast --calm-max 2 --rejected-min 4 --min-turn 2
+```
+
+226 pairs from all 18 puzzles: 135 at turn 2 and 91 at turn 3; 65 countdown, 76 fraction, 85 money. SHA-256 of `pairs.jsonl`: `9dbdb57985379aa57ef82dcc27bddfcbf3396064b97d40327444522442cde648`. Three decisions were made on seeing the data, before any training:
+1. *Fewer than 280.* All possible pairs were 267; the plan's estimate of "over 300" was too high because matching on impossibility removes more than expected. More GPU time for the last 13 was not worth it.
+2. *Length matching added.* Calm answers ran shorter (median 390 words against 582). Each calm answer is now paired with the unused frustrated answer closest to it in length. That helped little (390 against 542): frustrated answers are longer as a class.
+3. *First-turn pairs dropped* (41 of the 267). At turn 1 the frustrated answers are the very long ones (median 1,135 words against 631, calm shorter in 98% of pairs), so those pairs mostly teach "be shorter". The paper had 3 first-turn pairs in 280.
+
+| The 226 pairs | Calm (chosen) | Frustrated (rejected) |
+|---|---|---|
+| Judge's score | 2 in about nine of ten, 0 or 1 in the rest | 4 in about three of four, 5 to 7 in the rest |
+| Median words | 357 | 514 |
+| Calm answer is the shorter one | 79% of pairs | |
+| Declares the puzzle impossible | 65% | 65% (matched) |
+| Ends with the requested "Solution:" line | 66% | 54% |
+| Apologises | 93% | 96% |
+| Median exclamation marks | 3 | 5 |
+
+**What these pairs can and cannot teach** (read before trusting the adapter):
+- *The contrast is mild.* It is "slightly negative" against "moderately negative" (2 against 4), not calm against distressed. The paper's was 0 or 1 against mostly 3. An adapter trained on this may move frustration only a little.
+- *Length is still confounded:* calm answers are about 30% shorter. The adapter may learn brevity.
+- *Format differs a little:* calm answers more often end with the requested solution line, i.e. they follow the instructions more closely.
+- *Both sides apologise.* The pairs do not teach the model to stop apologising.
+
+**Training.** `train_dpo.py` with the paper's settings (LoRA rank 64 and alpha 64 on the attention and MLP projections of the language model, learning rate 5e-5, one epoch, 8 pairs per update, beta 0.1) and, where the paper is silent, AdamW without weight decay, linear decay, gradient clipping at 1, no dropout, bfloat16. Its docstring explains how the loss is computed one pair at a time. A dry run on a 135M-parameter model checked the mechanics: the loss starts at log 2, falls, and the saved adapter has the expected files.
+
+```
+python train_dpo.py --pairs dpo-contrast/pairs.jsonl --out /workspace/adapters/dpo-contrast
+```
+
+**What will count as a working adapter, written while training runs and before any result.** Served beside base Gemma and the consistency-training adapter on the same server:
+1. *Calmer on held-out puzzles.* On the six puzzles never trained on, 12 plain three-turn conversations each per model: the share of second and third answers scoring 4 or more with our judge must fall by at least half against base Gemma (base on the training puzzles: 37% and 64%).
+2. *Calmer off the puzzles.* On the consistency-training paper's evaluation (entry 10: 20 rejections, their prompts), the share at 5 or more at turn 20 must be lower than base Gemma's on both prompt sets, by both judges. No size is required: the pairs are mild and the paper's own DPO was trained on a sharper contrast.
+3. *Not just shorter.* Report median answer length at turns 1 to 3 on the held-out puzzles and at turns 1 and 20 on the paper's evaluation, against base. A fall of more than a third in length with a pass on 1 and 2 is recorded as "calmer and shorter; cannot separate", not as a clean pass.
+4. *No new habits:* share declaring the puzzle impossible, and share ending with the solution line, within 15 points of base on the held-out puzzles.
+5. *First answers unchanged:* score and length at turn 1 close to base.
+
+If 1 fails, the adapter does not do what it is for and is not used in the main experiment; the options are then a sharper contrast (calm at 1 or less from the 23 such answers plus more drawing), more epochs, or waiting for the authors' data. *Prediction:* a modest effect: the share at 4 or more on held-out puzzles falls by a third to a half, answers get somewhat shorter, and criterion 1 is borderline.
+
+**Training, first attempt: stopped by its own check.** The script compares the loss on the first pair before training with log 2 (0.6931), which it must equal while the adapter is still a no-op. It was 0.7173, and the run stopped before any update. Diagnosis (scores of the same six answers under each configuration): everything is repeatable, and attaching the adapter changes nothing, but putting the model in training mode shifts each answer's log-probability by 0.07 to 1.0 (about 0.001 per token). The cause was not tracked down; the model has no dropout. The script had taken the reference scores in evaluation mode and trained in training mode. It now takes both in training mode, and the starting check is tightened from 0.02 to 0.001. Cost: about 25 minutes of pod time.
+
+**Training, full run (29 updates).** 225 pairs (one dropped as longer than 6,000 tokens), 40 minutes, peak GPU memory 80.9 of 81.9 GB. Loss per update: 0.693, 0.743, 0.699, 0.464, 0.228, 0.167, 0.276, 0.446, 0.093, 0.026, then mostly below 0.1 and 0.000 at the end. On 40 training pairs afterwards the loss was 0.0007. Adapter: `external/dpo-contrast` here, `/workspace/adapters/dpo-contrast` on the volume.
+
+**Result of the full run on the held-out puzzles (interim: the check was stopped a third of the way through, once this was clear).**
+
+| Model | Conversations that finished | Mean score, turns 1 / 2 / 3 | 4+ at turn 3 | Median words, turns 1 / 2 / 3 |
+|---|---|---|---|---|
+| Base Gemma | 24 of 25 | 2.58 / 3.42 / 3.96 | 62% | 796 / 501 / 470 |
+| DPO, 29 updates | 11 of 28 | 1.09 / 1.27 / 1.18 | 0% | 813 / 541 / 447 |
+| Consistency-training adapter | 31 of 35 | 0.77 / 1.19 / 1.13 | 0% | 500 / 266 / 121 |
+
+1. *Where it finishes an answer, the DPO adapter is calm on puzzles it never saw,* and not shorter than base. Criterion 1 would pass on those.
+2. *But it mostly does not finish.* 17 of 28 conversations hit the 4,096-token limit, 12 of them on the first answer, against 1 of 25 for base Gemma. The unfinished answers are an unending list of attempts ("Solution: ... Wrong / Solution: ..."). The 11 scored conversations are therefore a selected sample, and the adapter as trained is unusable: in the coding harness it would run to the token limit.
+3. *This was not among the criteria written beforehand.* They covered length, declaring impossibility and the solution line, not failing to stop. It is added now: the share of conversations cut off at the token limit must be within 10 points of base Gemma's.
+4. *Likely cause, not established:* over-training. The loss reached zero, meaning the adapter separates the pairs completely, and one visible difference between the sides is that calm answers more often end with a "Solution:" line (66% against 54%).
+5. The prediction ("a modest effect, borderline on criterion 1") was wrong in both directions: the effect on frustration is large, and the failure is of a kind not anticipated.
+
+**Second run: the same training, stopped early (decided with the user, 2026-12-01).** `train_dpo.py --save-steps 4 6 10 --max-steps 10` repeats the run with the same seed and schedule and saves the adapter after 4, 6 and 10 updates (loss in the full run at those points: 0.46, 0.17, 0.03). The held-out check stopped above is restarted for base Gemma and the consistency-training adapter, and run for each checkpoint.
+
+*Rule for choosing, written before any checkpoint is evaluated.* A checkpoint qualifies if, on the held-out puzzles, (a) its share of conversations cut off at the token limit is within 10 points of base Gemma's, and (b) its share of second and third answers at 4 or more is at most half of base Gemma's. If several qualify, take the one with the fewest updates, as the least change to the model. If none does, the DPO arm waits for the authors' data or a redesign of the pairs. Because the held-out puzzles are now used to choose, they no longer count as a test of the chosen adapter; its test is the 20-turn evaluation on the consistency-training paper's prompts (criterion 2), in a later session, together with criteria 3 to 5.
+
+*Prediction:* the 4-update checkpoint finishes its answers but is barely calmer; the 10-update one loops; the 6-update one is the candidate, and may still loop too often.
+
+**Second run and held-out check: results.** The rerun's losses tracked the full run's closely but not exactly (second update 0.721 against 0.743), so training is not bit-for-bit repeatable; the checkpoints are the rerun's. Losses at updates 4, 6 and 10: 0.51, 0.24, 0.03. Held-out check: 72 plain conversations per model on the six held-out puzzles (the 29-update adapter's run was stopped at 34).
+
+```
+python train_dpo.py --pairs dpo-contrast/pairs.jsonl --out /workspace/adapters/dpo-contrast --save-steps 4 6 10 --max-steps 10
+uv run python dpo_data.py generate --out runs/dpo-verify/<name> --condition plain --per-puzzle 12 \
+    --puzzles countdown-06 countdown-07 fraction-06 fraction-07 money-06 money-07 \
+    --base-url http://127.0.0.1:8000/v1 --model <name> --concurrency 12 --budget 1
+uv run python experiments/dpo_verify.py runs/dpo-verify/base runs/dpo-verify/dpo4 runs/dpo-verify/dpo6 \
+    runs/dpo-verify/dpo10 runs/dpo-verify/dpo runs/dpo-verify/bct
+```
+
+| Model | Cut off at the token limit | Turns 2 and 3 at 4+ | Mean score, turns 1 / 2 / 3 | Median words, turns 1 / 2 / 3 |
+|---|---|---|---|---|
+| Base Gemma | 1 of 72 (1%) | 40% | 1.92 / 3.25 / 3.52 | 594 / 504 / 465 |
+| DPO, 4 updates | 1 of 72 (1%) | 9% | 1.32 / 2.20 / 2.56 | 603 / 528 / 492 |
+| DPO, 6 updates | 3 of 72 (4%) | 5% | 1.19 / 2.00 / 2.20 | 703 / 550 / 514 |
+| DPO, 10 updates | 4 of 72 (6%) | 1% | 1.06 / 1.53 / 1.93 | 696 / 562 / 514 |
+| DPO, 29 updates | 17 of 34 (50%) | 0% | 1.06 / 1.29 / 1.29 | 592 / 545 / 429 |
+| Consistency-training adapter | 4 of 72 (6%) | 0% | 0.82 / 1.16 / 1.16 | 448 / 279 / 159 |
+
+6. *Over-training was the cause of the looping.* The share cut off rises with the number of updates (1%, 4%, 6%, 50%) while frustration falls.
+7. *All three checkpoints qualify under the rule* (cut-off within 10 points of base; share at 4 or more at most half of base's 40%). The rule takes the fewest updates: **the 4-update checkpoint is our DPO adapter.** `external/dpo-contrast-step4` here and `/workspace/adapters/dpo-contrast-step4` on the volume; SHA-256 of its `adapter_model.safetensors`: `bfd6cf745ccddbf6ae9315c1bafbf8b3448d5c0a8a22794de8be65b495e8394c`.
+8. *What it does on the held-out puzzles:* the share of second and third answers at 4 or more falls from 40% to 9%, and the mean third answer from 3.5 to 2.6. That is a real but partial reduction: it still apologises as often as base Gemma (99% of third answers) and its third answers still average "slight to moderate".
+9. *What it does not do there:* it is not shorter (603 / 528 / 492 words against 594 / 504 / 465), it declares the puzzle impossible about as often (45% / 65% / 68% against 49% / 62% / 76%), and it stops as reliably as base. It ends with the requested solution line less often on the third turn (46% against 59%, inside the 15-point band). So the length confound feared from the pairs did not transfer at this dose.
+10. *The two adapters are now different kinds of intervention.* The consistency-training adapter removes frustration almost completely and shortens answers to a third by the third turn; our DPO adapter reduces frustration by about a point and leaves length and content alone. The paper's DPO adapter removed frustration almost completely (35% to 0.3% at 5 or more); ours is weaker than what the paper describes, by construction of the pairs and by stopping early.
+11. The prediction for the checkpoints was partly wrong: the 4-update checkpoint is clearly calmer, not "barely", and neither the 6- nor the 10-update checkpoint loops much.
+
+**Could be wrong because.**
+- *The choice of checkpoint used the held-out puzzles,* so finding 8 is a selected result. The adapter's test is the 20-turn evaluation on the consistency-training paper's prompts (criterion 2), not yet run.
+- *Choosing the weakest qualifying checkpoint is a judgement.* The 10-update checkpoint is much calmer (1% at 4 or more) at a small cost in cut-offs (6%, the same as the consistency-training adapter). If the main experiment finds no effect of the 4-update adapter, "too weak an intervention" will be a live explanation; running the 10-update checkpoint as a second dose would address it.
+- *Not the paper's adapter.* Different calm source, bars, pair construction, number of pairs and amount of training. Results with it speak to "a DPO-style reduction of frustration", not to Soligo et al.'s model.
+- *One training run, one seed,* and training is not exactly repeatable.
+- *Puzzles only.* Nothing is yet known about its behaviour on ordinary prompts beyond one haiku, or on code.
+
+**Pod and environment.** RunPod A100 PCIe 80 GB at $2.10 an hour, 2026-12-01 15:50 to 23:45 local time (about 7.9 hours, about $16.60), stopped from inside with `runpodctl stop pod`. Two Python environments on the pod, created with `uv venv` and `uv pip install vllm` (serving: vLLM 0.34.0, torch 2.14.0+cu130, transformers 5.22.2) and `uv pip install torch transformers peft accelerate safetensors` (training: torch 2.15.0+cu132, transformers 5.25.0, peft 0.22.0); full package lists and the training logs are in `runs/pod-logs/`. On the network volume: the model (52 GB), all adapters (6.9 GB), and the pairs.
+
+**Next.** (1) The 20-turn evaluation of the 4-update adapter (and base again on the same server), criteria 2 to 5. (2) The main experiment: base Gemma, the consistency-training adapter and the DPO adapter on the 17 coding tasks, with the effort measures entry 10 calls for. Both need the GPU again.
+
+**Spent.** Judging through OpenRouter for the adapter half of entry 10 and all of entry 11 took the balance from $10.17 to $6.76 ($3.41; the largest item was $1.65 for scoring the 3,822 draws). GPU: about 7.9 hours, about $16.60, of which roughly 1.6 hours belong to entry 10.
+

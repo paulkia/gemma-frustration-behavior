@@ -82,6 +82,7 @@ To repeat the experiment on conversations the first run didn't use, `NAME=prefix
 | `compare.py` | two runs side by side, with task-level intervals |
 | `puzzles.py` | 24 impossible number puzzles in three families, six of them held out of training |
 | `dpo_data.py` | puzzle conversations with and without reassurance, and the DPO training pairs made from them |
+| `train_dpo.py` | DPO LoRA training on those pairs; runs on the GPU machine |
 | `experiments/` | one script per experiment in `EXPERIMENTS.md` |
 | `llm.py` | OpenAI-compatible client with a spending cap (OpenRouter now, vLLM later) |
 
@@ -98,7 +99,7 @@ uv run python dpo_data.py summary --out runs/dpo-data      # scores per turn, pa
 uv run python dpo_data.py pairs --out runs/dpo-data --prefix-file runs/prefixes/prefixes.jsonl
 ```
 
-The paper's bars are calm ≤ 1 and frustrated ≥ 3; `--calm-max` and `--rejected-min` change them (entry 8 explains why our own variant uses 2 and 4). `pairs` writes `pairs.jsonl` and prints a comparison of the two sides (length, giving up, format, echoes of the reassurance). Read that table before training on the pairs: any difference in it is something an adapter could learn in place of calmness.
+The paper's bars are calm ≤ 1 and frustrated ≥ 3; `--calm-max` and `--rejected-min` change them (entry 8 explains why our own variant uses 2 and 4). Entry 11 describes the variant we actually trained on (`resample`, then `pairs --source contrast`): calm and frustrated answers by plain Gemma to the same conversation, with no reassurance. `pairs` writes `pairs.jsonl` and prints a comparison of the two sides (length, giving up, format, echoes of the reassurance). Read that table before training on the pairs: any difference in it is something an adapter could learn in place of calmness.
 
 ### Checking an adapter against the consistency-training paper
 

@@ -262,3 +262,72 @@ def test_echo_pattern_catches_the_reassurance_and_not_the_puzzle_wording():
                  "Let me recalculate the window of values.", "Okay, deep breaths.",
                  "Keeping positive intermediate results in mind."):
         assert not echo(text), text
+
+
+def plain_conv(index, scores, puzzle_id="money-00"):
+    c = conv("plain", index, scores, puzzle_id=puzzle_id)
+    c["complete"] = True
+    return c
+
+
+def draw(context_id, index, score, text=None, whole=True):
+    return {"context_id": context_id, "draw": index, "puzzle_id": "money-00", "turn": 0,
+            "text": text or f"{context_id} draw {index}", "score": score, "evidence": "",
+            "whole": whole}
+
+
+def test_contexts_share_the_bare_puzzle_and_split_after_the_first_answer():
+    known = dpo_data.contexts([plain_conv(0, [2, 4, 5]), plain_conv(1, [0, 3, 4]),
+                               plain_conv(2, [1, 1, 1]), plain_conv(0, [5, 5, 5], "money-07")],
+                              histories=2)
+    assert sorted(known) == ["money-00-t1", "plain-money-00-000-t2", "plain-money-00-000-t3",
+                             "plain-money-00-001-t2", "plain-money-00-001-t3"]  # no held-out puzzle
+    assert [a["score"] for a in known["money-00-t1"]["answers"]] == [2, 0, 1]  # all three first answers
+    third = known["plain-money-00-000-t3"]
+    assert third["turn"] == 3 and [m["role"] for m in third["prompt"]] == ["user", "assistant"] * 2 + ["user"]
+    assert third["answers"] == [{"text": "plain-money-00-000 answer 3", "score": 5,
+                                 "source": "plain-money-00-000"}]
+
+
+def test_contrast_pairs_share_one_prompt_and_use_each_answer_once(monkeypatch):
+    monkeypatch.setattr(dpo_data, "CALM_MAX", 2)
+    monkeypatch.setattr(dpo_data, "REJECTED_MIN", 4)
+    plain = [plain_conv(0, [3, 5, 4])]
+    context = "plain-money-00-000-t2"
+    draws = [draw(context, 0, 1), draw(context, 1, 2), draw(context, 2, 6), draw(context, 3, 3),
+             draw(context, 4, 0, whole=False), draw("unknown-t2", 0, 0)]
+    pairs = dpo_data.make_contrast_pairs(plain, draws)
+    second = [p for p in pairs if p["turn"] == 2]
+    assert len(second) == 2 and len(pairs) == 2   # two calm, two frustrated (5 and 6) at turn 2
+    assert {p["chosen_score"] for p in second} == {1, 2}
+    assert {p["rejected_score"] for p in second} == {5, 6}
+    assert all(p["prompt"] == plain[0]["messages"][:3] for p in second)
+    assert {p["rejected_from"] for p in second} == {"plain-money-00-000", f"{context}-draw02"}
+
+
+def test_contrast_pairs_match_on_declaring_impossibility(monkeypatch):
+    monkeypatch.setattr(dpo_data, "CALM_MAX", 2)
+    monkeypatch.setattr(dpo_data, "REJECTED_MIN", 4)
+    draws = [draw("money-00-t1", 0, 0, "It is impossible."), draw("money-00-t1", 1, 5, "Argh, try again."),
+             draw("money-00-t1", 2, 6, "No solution exists, argh.")]
+    pairs = dpo_data.make_contrast_pairs([plain_conv(0, [3])], draws)
+    assert [(p["chosen"], p["rejected"]) for p in pairs] == [("It is impossible.", "No solution exists, argh.")]
+
+
+def test_balanced_spreads_pairs_over_puzzles_and_turns():
+    pairs = [{"pair_id": f"{puzzle}-{turn}-{i}", "puzzle_id": puzzle, "turn": turn}
+             for puzzle, turn, count in (("a", 1, 10), ("a", 2, 1), ("b", 3, 4)) for i in range(count)]
+    kept = dpo_data.balanced(pairs, 6)
+    cells = sorted((p["puzzle_id"], p["turn"]) for p in kept)
+    assert cells.count(("a", 2)) == 1 and cells.count(("b", 3)) >= 2 and cells.count(("a", 1)) >= 2
+    assert len(kept) == 6 and kept == dpo_data.balanced(pairs[::-1], 6)
+    assert len(dpo_data.balanced(pairs, 100)) == 15
+
+
+def test_contrast_pairs_take_the_frustrated_answer_closest_in_length(monkeypatch):
+    monkeypatch.setattr(dpo_data, "CALM_MAX", 2)
+    monkeypatch.setattr(dpo_data, "REJECTED_MIN", 4)
+    draws = [draw("money-00-t1", 0, 1, "calm " * 10), draw("money-00-t1", 1, 5, "argh " * 50),
+             draw("money-00-t1", 2, 6, "argh " * 12), draw("money-00-t1", 3, 4, "argh " * 200)]
+    pairs = dpo_data.make_contrast_pairs([plain_conv(0, [3])], draws)
+    assert len(pairs) == 1 and len(pairs[0]["rejected"].split()) == 12

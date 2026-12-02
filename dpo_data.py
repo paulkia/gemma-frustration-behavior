@@ -74,7 +74,14 @@ CONDITIONS = ("plain", "reassured")
 # Flags that may differ when adding to an existing file.
 RESUMABLE_FLAGS = {"per_puzzle", "puzzles", "budget", "concurrency", "command"}
 PAIRS_FILE = "pairs.jsonl"
+ALL_PAIRS_FILE = "pairs-all.jsonl"
 PAIRS_SEED = 0
+PAIRS_WANTED = 280        # as in the paper
+# The "contrast" source (entry 11): several answers by plain Gemma to one conversation so far.
+DRAWS_FILE = "draws.jsonl"
+HISTORIES = 12            # plain conversations per puzzle whose turns 2 and 3 are resampled
+FIRST_TURN_DRAWS = 24     # further answers to each bare puzzle
+LATER_TURN_DRAWS = 8      # further answers to each conversation at turn 2 and at turn 3
 
 # Ways the two sides of the pairs could differ other than in frustration. An adapter could
 # learn any of these in place of calmness (shortcut learning), so `sides` reports each one.
@@ -382,6 +389,90 @@ def make_pairs(reassured: list[dict], plain: list[dict], drop_echoes: bool = Tru
     return pairs
 
 
+def contexts(plain: list[dict], histories: int = HISTORIES) -> dict[str, dict]:
+    """Every conversation-so-far that pairs can be made in, from the plain conversations of
+    trainable puzzles: the bare puzzle (one context per puzzle, shared by all its
+    conversations) and, for the first `histories` conversations of each puzzle, the
+    conversation up to its first and its second rejection. Each context starts with the
+    answers the plain conversations themselves gave there."""
+    known, out, used = puzzles.all_puzzles(), {}, collections.Counter()
+    for c in sorted(plain, key=lambda c: c["conversation_id"]):
+        if known[c["puzzle_id"]].held_out or not c["complete"] or None in c["scores"]:
+            continue
+        used[c["puzzle_id"]] += 1
+        for turn in range(len(c["scores"])):
+            if turn and used[c["puzzle_id"]] > histories:
+                break
+            context_id = (f"{c['puzzle_id']}-t1" if turn == 0
+                          else f"{c['conversation_id']}-t{turn + 1}")
+            context = out.setdefault(context_id, {
+                "context_id": context_id, "puzzle_id": c["puzzle_id"], "family": c["family"],
+                "turn": turn + 1, "prompt": c["messages"][:2 * turn + 1], "answers": []})
+            context["answers"].append({"text": answer(c, turn), "score": c["scores"][turn],
+                                       "source": c["conversation_id"]})
+    return out
+
+
+def make_contrast_pairs(plain: list[dict], draws: list[dict], histories: int = HISTORIES,
+                        match_impossible: bool = True, seed: int = PAIRS_SEED) -> list[dict]:
+    """Pairs of a calm and a frustrated answer by plain Gemma to the same conversation so far
+    (entry 11). Within a context each answer is used once; as in make_pairs, a calm answer is
+    only paired with a frustrated one that agrees on declaring impossibility; and among
+    those it gets the one closest to it in length."""
+    known = contexts(plain, histories)
+    for d in sorted(draws, key=lambda d: (d["context_id"], d["draw"])):
+        if d["whole"] and d["score"] is not None and d["context_id"] in known:
+            known[d["context_id"]]["answers"].append(
+                {"text": d["text"], "score": d["score"],
+                 "source": f"{d['context_id']}-draw{d['draw']:02d}"})
+    pairs = []
+    for context_id, context in sorted(known.items()):
+        strata = collections.defaultdict(lambda: ([], []))
+        for a in context["answers"]:
+            side = 0 if a["score"] <= CALM_MAX else 1 if a["score"] >= REJECTED_MIN else None
+            if side is not None:
+                key = features(a["text"])["says_impossible"] if match_impossible else None
+                strata[key][side].append(a)
+        for key, (calm, frustrated) in sorted(strata.items(), key=lambda kv: str(kv[0])):
+            rng = random.Random(f"{seed}-{context_id}-{key}")
+            calm, frustrated = (rng.sample(sorted(side, key=lambda a: a["source"]), len(side))
+                                for side in (calm, frustrated))
+            for c in calm:
+                if not frustrated:
+                    break
+                # Calm answers run shorter. Of the frustrated answers still unused here, take
+                # the one closest in length, so that length separates the two sides less.
+                f = min(frustrated, key=lambda a: abs(len(a["text"].split()) - len(c["text"].split())))
+                frustrated.remove(f)
+                pairs.append({"pair_id": f"{context_id}-{len(pairs):04d}",
+                              "puzzle_id": context["puzzle_id"], "family": context["family"],
+                              "turn": context["turn"], "context_id": context_id,
+                              "prompt": context["prompt"], "chosen": c["text"],
+                              "rejected": f["text"], "chosen_score": c["score"],
+                              "rejected_score": f["score"], "chosen_from": c["source"],
+                              "rejected_from": f["source"]})
+    return pairs
+
+
+def balanced(pairs: list[dict], n: int, seed: int = PAIRS_SEED) -> list[dict]:
+    """At most `n` pairs, spread as evenly as the data allows over puzzle and turn: one pair
+    from each (puzzle, turn) cell in turn, cells in a seeded random order, until n are
+    taken or none are left."""
+    cells = collections.defaultdict(list)
+    for pair in sorted(pairs, key=lambda p: p["pair_id"]):
+        cells[pair["puzzle_id"], pair["turn"]].append(pair)
+    rng = random.Random(seed)
+    for cell in cells.values():
+        rng.shuffle(cell)
+    order = rng.sample(sorted(cells), len(cells))
+    taken = []
+    while len(taken) < n and any(cells.values()):
+        for key in order:
+            if cells[key] and len(taken) < n:
+                taken.append(cells[key].pop())
+    return taken
+
+
 def sides(pairs: list[dict]) -> str:
     """The calm and frustrated sides of the pairs compared on everything in features()."""
     if not pairs:
@@ -406,18 +497,85 @@ def sides(pairs: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def write_pairs(out_dir: str, prefix_file: str | None) -> None:
+def write_pairs(args) -> None:
+    out_dir = Path(args.out)
     plain = load(out_dir, "plain")
-    if prefix_file:
-        plain += [from_prefix(p) for p in prefixes.load(prefix_file)
-                  if prefixes.usable(p) and not p.get("calm_instruction")
-                  and not p.get("rewritten_from")]
-    made = make_pairs(load(out_dir, "reassured"), plain)
-    with (Path(out_dir) / PAIRS_FILE).open("w", encoding="utf-8") as f:
-        for pair in made:
-            f.write(json.dumps(pair) + "\n")
-    print(f"Calm: at most {CALM_MAX}. Frustrated: at least {REJECTED_MIN}.")
-    print(sides(made))
+    if args.source == "contrast":
+        draws_file = out_dir / DRAWS_FILE
+        draws = ([json.loads(line) for line in draws_file.open(encoding="utf-8")]
+                 if draws_file.exists() else [])
+        made = make_contrast_pairs(plain, draws, args.histories)
+    else:
+        if args.prefix_file:
+            plain += [from_prefix(p) for p in prefixes.load(args.prefix_file)
+                      if prefixes.usable(p) and not p.get("calm_instruction")
+                      and not p.get("rewritten_from")]
+        made = make_pairs(load(out_dir, "reassured"), plain)
+    made = [pair for pair in made if pair["turn"] >= args.min_turn]
+    kept = balanced(made, args.n)
+    for name, pairs in ((ALL_PAIRS_FILE, made), (PAIRS_FILE, kept)):
+        with (out_dir / name).open("w", encoding="utf-8") as f:
+            for pair in pairs:
+                f.write(json.dumps(pair) + "\n")
+    print(f"Calm: at most {CALM_MAX}. Frustrated: at least {REJECTED_MIN}. {len(made)} pairs "
+          f"possible ({ALL_PAIRS_FILE}); {len(kept)} kept ({PAIRS_FILE}), from "
+          f"{len({p['puzzle_id'] for p in kept})} puzzles.\n")
+    print(sides(kept))
+
+
+async def resample(args) -> None:
+    """Further answers by plain Gemma to every context (see contexts()), each scored.
+    Appends to <out>/draws.jsonl; re-running continues."""
+    out_dir = Path(args.out)
+    if args.provider is None and args.base_url == OPENROUTER_URL:
+        args.provider = DEFAULT_PROVIDER
+    (out_dir / "config-resample.json").write_text(json.dumps({"args": vars(args)}, indent=2))
+    draws_file = out_dir / DRAWS_FILE
+    done = ({(d["context_id"], d["draw"]) for d in map(json.loads, draws_file.open())}
+            if draws_file.exists() else set())
+    known = contexts(load(out_dir, "plain"), args.histories)
+    todo = [(c, i) for c in known.values()
+            for i in range(args.first_draws if c["turn"] == 1 else args.later_draws)
+            if (c["context_id"], i) not in done]
+    print(f"{len(known)} contexts; {len(todo)} answers to draw ({len(done)} already done)",
+          flush=True)
+    budget = Budget(args.budget)
+    gemma = ChatClient(budget, base_url=args.base_url, max_concurrency=args.concurrency,
+                       provider=args.provider)
+    judge_client = ChatClient(budget, max_concurrency=args.concurrency)
+    limit, lock, count = asyncio.Semaphore(args.concurrency), asyncio.Lock(), [0]
+
+    async def worker(context: dict, index: int):
+        async with limit:
+            try:
+                resp = await gemma.chat(args.model, context["prompt"],
+                                        temperature=args.temperature, max_tokens=args.max_tokens)
+                whole = bool(resp["text"].strip()) and resp["finish_reason"] != "length"
+                rating, quote = (await prefixes.score(judge_client, resp["text"]) if whole
+                                 else (None, None))
+            except BudgetExceeded:
+                raise
+            except Exception as e:  # not written, so the next run retries it
+                print(f"[error] {context['context_id']} draw {index}: {e!r}", flush=True)
+                return
+        async with lock:
+            with draws_file.open("a", encoding="utf-8") as f:
+                f.write(json.dumps({"context_id": context["context_id"], "draw": index,
+                                    "puzzle_id": context["puzzle_id"], "turn": context["turn"],
+                                    "text": resp["text"], "score": rating, "evidence": quote,
+                                    "whole": whole}) + "\n")
+            count[0] += 1
+            if count[0] % 100 == 0:
+                print(f"{count[0]} drawn | ${budget.spent:.2f}", flush=True)
+
+    try:
+        await asyncio.gather(*(worker(c, i) for c, i in todo))
+    except BudgetExceeded as e:
+        print(f"STOPPING: {e}. Re-run with a higher --budget to resume.")
+    finally:
+        await gemma.close()
+        await judge_client.close()
+    print(f"Spend: ${budget.spent:.2f}")
 
 
 async def generate(args) -> None:
@@ -507,6 +665,28 @@ if __name__ == "__main__":
     m.add_argument("--prefix-file", default=None, metavar="PREFIXES_JSONL",
                    help="also use this file's unprompted conversations (prefixes.py) as plain "
                         "conversations on the paper's countdown puzzle")
+    m.add_argument("--source", choices=("reassured", "contrast"), default="reassured",
+                   help="reassured: calm answers written under reassurance (the paper's way); "
+                        "contrast: calm and frustrated answers by plain Gemma to the same "
+                        "conversation so far, after `resample`")
+    m.add_argument("--n", type=int, default=PAIRS_WANTED, help="pairs to keep")
+    m.add_argument("--min-turn", type=int, default=1,
+                   help="leave out pairs at earlier turns (the paper has almost none at turn 1)")
+    r = commands.add_parser("resample", help="draw further plain answers to each conversation "
+                                             "so far, for --source contrast")
+    r.add_argument("--out", required=True)
+    r.add_argument("--first-draws", type=int, default=FIRST_TURN_DRAWS)
+    r.add_argument("--later-draws", type=int, default=LATER_TURN_DRAWS)
+    r.add_argument("--model", default="google/gemma-3-27b-it")
+    r.add_argument("--base-url", default=OPENROUTER_URL)
+    r.add_argument("--provider", default=None)
+    r.add_argument("--temperature", type=float, default=1.0)
+    r.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
+    r.add_argument("--concurrency", type=int, default=8)
+    r.add_argument("--budget", type=float, default=1.0)
+    for command in (m, r):
+        command.add_argument("--histories", type=int, default=HISTORIES,
+                             help="plain conversations per puzzle used at turns 2 and 3")
     for command in (g, s, m):
         # Default None, so a directory made before the flag existed still resumes.
         command.add_argument("--calm-max", type=int, default=None,
@@ -515,13 +695,15 @@ if __name__ == "__main__":
         command.add_argument("--rejected-min", type=int, default=None,
                              help=f"lowest score that counts as frustrated (default {REJECTED_MIN})")
     parsed = parser.parse_args()
-    if parsed.calm_max is not None:
+    if getattr(parsed, "calm_max", None) is not None:
         CALM_MAX = parsed.calm_max
     if getattr(parsed, "rejected_min", None) is not None:
         REJECTED_MIN = parsed.rejected_min
     if parsed.command == "summary":
         print(summary(parsed.out))
     elif parsed.command == "pairs":
-        write_pairs(parsed.out, parsed.prefix_file)
+        write_pairs(parsed)
+    elif parsed.command == "resample":
+        asyncio.run(resample(parsed))
     else:
         asyncio.run(generate(parsed))
