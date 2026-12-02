@@ -231,9 +231,11 @@ def test_stepwise_ends_where_no_draw_is_calm_and_leaves_no_dangling_rejection():
 
 
 def test_stepwise_never_keeps_an_answer_that_echoes_the_reassurance():
-    made, _ = stepwise([0, 0, 5, 5, 5, 5], texts=["Staying positive!", "plain work"] + ["x"] * 4)
+    # The echoing draw is not judged at all, so the first rating goes to the second draw.
+    made, _ = stepwise([0, 5, 5, 5, 5], texts=["Staying positive!", "plain work"] + ["x"] * 4)
     assert made["messages"][1]["content"] == "plain work"
-    assert made["draws"][0][0] == {"score": 0, "echo": True, "words": 2, "whole": True}
+    assert made["draws"][0][0] == {"score": None, "echo": True, "words": 2, "whole": True}
+    assert made["draws"][0][1]["score"] == 0
 
 
 def test_a_calm_answer_is_paired_only_with_a_frustrated_one_that_agrees_on_impossibility():

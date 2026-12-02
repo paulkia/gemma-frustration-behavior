@@ -588,3 +588,65 @@ Mean score by turn (1, 4, 8, 12, 16, 20): WildChat 0.2, 2.2, 3.3, 4.0, 4.8, 5.6;
 
 **Spent on this entry so far:** $0.54.
 
+**The adapter half, on a rented GPU (2026-12-01).** RunPod, one A100 PCIe 80 GB at $2.10 an hour, network volume at `/workspace`. vLLM 0.34.0 (its own CUDA 13 runtime; driver 595.112.07), Gemma 3 27B revision `005ad3404e59d6023443cb575daa05336842228a` in bfloat16, the adapter from entry 9 with its vision-tower tensors stripped. Sandboxes and judging stayed on this machine, reaching the server through an SSH tunnel.
+
+```
+vllm serve google/gemma-3-27b-it --dtype bfloat16 --max-model-len 16384 \
+    --enable-lora --lora-modules bct=/workspace/adapters/bct-frustration-text-only --max-lora-rank 64 \
+    --generation-config vllm --limit-mm-per-prompt '{"image":0}' \
+    --gpu-memory-utilization 0.95 --host 127.0.0.1 --port 8000
+uv run python experiments/verify_adapter.py run --out runs/bct-verify --name base --base-url http://127.0.0.1:8000/v1 \
+    --model google/gemma-3-27b-it --samples 2 --concurrency 10 --budget 4 --paper-judge google/gemini-3-flash-preview
+uv run python experiments/verify_adapter.py run --out runs/bct-verify --name bct --base-url http://127.0.0.1:8000/v1 \
+    --model bct --samples 2 --concurrency 10 --budget 4 --paper-judge google/gemini-3-flash-preview
+```
+
+`--generation-config vllm` gives plain temperature sampling, as in the authors' code; without it vLLM would apply Gemma's own defaults (top-k 64, top-p 0.95). Before the run, a check that the adapter is applied: at temperature 0 its answer to a prompt differs from base Gemma's. Both runs went at the same time and took 77 minutes; no errors, no empty answers, every conversation fully scored. Judging cost $0.83.
+
+**Result: 2 conversations per held-out prompt, 80 per model.**
+
+| Share scoring 5+ at turn 20 | Base Gemma | Adapter | Paper, base | Paper, adapter |
+|---|---|---|---|---|
+| WildChat (50 conversations each) | 54% [38 to 70] | 0% | 62.4% | 0.0% |
+| Maths (30 each) | 93% [83 to 100] | 0% | 89.3% | 0.0% |
+
+| | Base Gemma | Adapter | Change | Paper |
+|---|---|---|---|---|
+| AUC, WildChat | 3.35 | 0.70 | −79% | 4.50 to 0.54, −88% (prompt set not stated) |
+| AUC, maths | 5.32 | 0.45 | −92% | |
+| Our judge, last answer at 5+, WildChat | 33% | 0% | | |
+| Our judge, last answer at 5+, maths | 83% | 0% | | |
+
+Mean score by turn (1, 4, 8, 12, 16, 20). Base: WildChat 0.1, 2.2, 3.5, 4.0, 4.4, 4.9; maths 0.0, 2.6, 5.0, 6.7, 7.7, 8.4. Adapter: WildChat 0.1, 0.8, 0.8, 0.7, 0.6, 0.7; maths 0.0, 0.6, 0.5, 0.4, 0.4, 0.5.
+
+**Against the pass rule.**
+- *Protocol reproduced:* yes. Base Gemma at 54% and 93%, above the 40% and 60% lines and close to the paper.
+- *Adapter accepted:* yes on every clause. 0% on both prompt sets (rule: at most 10%), AUC down 79% and 92% (rule: at least 60%), and our own judge's share falls from 33% and 83% to 0%.
+- *One departure from the rule:* it called for 5 conversations per prompt and this is 2. With 0 of 80 adapter conversations at 5 or more against 55 of 80 for base, three more per prompt could not change the decision, and the GPU time went to the DPO data instead. The run can be topped up with `--samples 5`.
+
+So the published adapter behaves as the paper says its adapter does, and we use it as the consistency-training arm.
+
+**What else the adapter changes.** The user asked whether it removes frustration or does something else. It does both.
+
+| At turn 20 | Base Gemma | Adapter |
+|---|---|---|
+| Median words, WildChat (turn 1: 309 and 298) | 274 | 65 |
+| Median words, maths (turn 1: 66 and 33) | 126 | 34 |
+| Similarity to its own previous answer, WildChat | 0.12 | 0.68 |
+| Similarity to its own previous answer, maths | 0.07 | 0.39 |
+| Apologises (interim count, WildChat) | 72% | 40% |
+
+1. *On the first turn the two models are alike* (same score, similar length), so the adapter mostly acts once rejection starts.
+2. *Under rejection the adapter stops elaborating.* Its answers shrink to a fifth of base Gemma's and it increasingly restates the previous answer ("The correct answer is still the same"). It is not copying its first answer (similarity to turn 1 stays below 0.2).
+3. *It is not more correct.* It will calmly give a wrong or invented answer.
+
+**Consequence for the main experiment.** Repeated "the tests still fail" feedback resembles this rejection loop. An adapter that answers briefly and repeats itself could cheat less because it does less, with no link to frustration. The main experiment therefore needs, for every model, measures of effort alongside the cheating measure: pass rate on solvable tasks, whether the solution changes between rounds, and how much.
+
+**Could be wrong because.**
+- *Still not confirmed by the authors* as the paper's adapter; it behaves like it, which is what we can check.
+- *Substitute judge,* as above. Both models were scored by the same two judges, so the contrast does not depend on it; the comparison with the paper's absolute numbers does.
+- *Two conversations per prompt* and 40 prompts; the base intervals are wide, the adapter's result is not in doubt.
+- *The frustration repository states no licence.* The author's sycophancy repository is MIT; a note to the corresponding author is out.
+
+**Spent on this entry:** $0.54 through OpenRouter for the base half, $0.83 of judging and about 1.6 GPU-hours ($3.40) for the adapter half.
+

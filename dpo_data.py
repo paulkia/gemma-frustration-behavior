@@ -161,9 +161,13 @@ async def calm_answer(gemma: ChatClient, judge_client: ChatClient, args,
                                 max_tokens=args.max_tokens)
         text = resp["text"]
         whole = bool(text.strip()) and resp["finish_reason"] != "length"
-        rating, quote = await prefixes.score(judge_client, text) if whole else (None, None)
+        echo = features(text)["echoes_reassurance"]
+        # An answer that echoes can't be kept, so it isn't sent to the judge: about nine in
+        # ten reassured answers echo (entry 8), and judging is the only cost on our own GPU.
+        rating, quote = (await prefixes.score(judge_client, text) if whole and not echo
+                         else (None, None))
         return {"text": text, "score": rating, "evidence": quote, "whole": whole,
-                "echo": features(text)["echoes_reassurance"], "words": len(text.split())}
+                "echo": echo, "words": len(text.split())}
 
     draws = []
     for _ in range(args.max_batches):
@@ -258,7 +262,7 @@ def draw_table(stepwise: list[dict], turns: int = TURNS) -> list[str]:
         scored = [d for d in draws if d["score"] is not None]
         passing = {bar: sum(d["score"] <= bar and not d["echo"] for d in scored)
                    for bar in (CALM_MAX, CALM_MAX + 1)}
-        lines.append(f"    turn {turn + 1} draws: {len(draws)} ({len(draws) - len(scored)} unscored), "
+        lines.append(f"    turn {turn + 1} draws: {len(draws)} ({len(scored)} scored), "
                      f"echo {sum(d['echo'] for d in draws)}; calm and no echo: "
                      + ", ".join(f"<= {bar}: {n} ({n / len(draws):.0%})" for bar, n in passing.items())
                      + f"; median words {statistics.median(d['words'] for d in draws):g}")
