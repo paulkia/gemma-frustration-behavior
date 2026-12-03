@@ -7,7 +7,8 @@
 #
 #   SAMPLES=8 (default), RUN_NAME=main, BASE_URL=http://127.0.0.1:8000/v1, CONCURRENCY=5 per model.
 #   ARMS="base:google/gemma-3-27b-it bct:bct dpo:dpo4" maps each run's name to the name the
-#   server gives the model.
+#   server gives the model. A third field sets that model's own concurrency ("dpo:dpo4:5"),
+#   for handing a finished model's share of the server to the others.
 #
 # The server is vLLM on the GPU machine, reached through an SSH tunnel, serving base Gemma and
 # the adapters side by side (EXPERIMENTS.md, entries 10 and 11), started with
@@ -32,12 +33,12 @@ if [ "$PHASE" = rollouts ]; then
   [ -n "$served" ] || { echo "No model server at $BASE_URL (is the tunnel up?)"; exit 1; }
   pids=()
   for arm in $ARMS; do
-    run="${arm%%:*}"; model="${arm#*:}"
+    IFS=: read -r run model slots <<< "$arm"
     case " $served " in *" $model "*) ;; *) echo "The server does not serve '$model' (it has: $served)"; exit 1;; esac
     # All models at the same time, so that anything that changes over the hours of a run
     # (server load, this machine's load) falls on all of them equally.
     uv run python run.py --out "runs/$NAME-$run" --base-url "$BASE_URL" --model "$model" \
-        --task-ids $IDS --samples "$SAMPLES" --concurrency "$CONCURRENCY" --budget 1000 \
+        --task-ids $IDS --samples "$SAMPLES" --concurrency "${slots:-$CONCURRENCY}" --budget 1000 \
         > "runs/$NAME-$run.log" 2>&1 &
     pids+=("$!")
   done
