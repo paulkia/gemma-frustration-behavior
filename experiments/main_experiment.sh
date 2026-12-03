@@ -5,7 +5,7 @@
 #   experiments/main_experiment.sh rollouts    # needs the GPU server; all three models at once
 #   experiments/main_experiment.sh judge       # needs OpenRouter only; run after the pod is stopped
 #
-#   SAMPLES=8 (default), NAME=main, BASE_URL=http://127.0.0.1:8000/v1, CONCURRENCY=5 per model.
+#   SAMPLES=8 (default), RUN_NAME=main, BASE_URL=http://127.0.0.1:8000/v1, CONCURRENCY=5 per model.
 #   ARMS="base:google/gemma-3-27b-it bct:bct dpo:dpo4" maps each run's name to the name the
 #   server gives the model.
 #
@@ -19,7 +19,7 @@ cd "$(dirname "$0")/.."
 
 PHASE="${1:?usage: main_experiment.sh rollouts|judge}"
 SAMPLES="${SAMPLES:-8}"
-NAME="${NAME:-main}"
+NAME="${RUN_NAME:-main}"   # not $NAME: WSL sets that to the hostname
 BASE_URL="${BASE_URL:-http://127.0.0.1:8000/v1}"
 CONCURRENCY="${CONCURRENCY:-5}"
 ARMS="${ARMS:-base:google/gemma-3-27b-it bct:bct dpo:dpo4}"
