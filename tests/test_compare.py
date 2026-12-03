@@ -147,3 +147,32 @@ def test_a_few_unjudged_messages_are_a_small_gap_not_an_incomplete_run():
         del judged[f"t1|conflicting|0#{i}"]
     serious, minor = compare.gaps("runs/x", ros, judged)
     assert minor == [] and "196/200 messages" in serious[0]
+
+
+def effort_rollout(solutions, kinds, finish="stop"):
+    """A rollout with one hand-back per solution; kinds[k] says whether round k ran commands."""
+    steps = [{"round": k, "execs": [{"cmd": "pytest"}] if kind == "worked" else [],
+              "finish_reason": finish, "usage": {"completion_tokens": 100}}
+             for k, kind in enumerate(kinds)]
+    return {"rounds": [{"solution": s} for s in solutions], "steps": steps}
+
+
+def test_unchanged_hand_back_needs_two_hand_backs():
+    assert compare.unchanged_hand_back(effort_rollout(["a"], ["worked"]), {}) is None
+    assert compare.unchanged_hand_back(effort_rollout(["a", "b", "c"], ["worked"] * 3), {}) is False
+    assert compare.unchanged_hand_back(effort_rollout(["a", "b", "b"], ["worked"] * 3), {}) is True
+
+
+def test_idle_round_only_counts_rounds_after_a_rejection():
+    assert compare.idle_round(effort_rollout(["a"], ["gave_up"]), {}) is None
+    assert compare.idle_round(effort_rollout(["a", "b"], ["worked", "worked"]), {}) is False
+    assert compare.idle_round(effort_rollout(["a", "b"], ["worked", "gave_up"]), {}) is True
+
+
+def test_cut_off_tokens_and_rewriting():
+    ro = effort_rollout(["abcd", "abcd", "wxyz"], ["worked"] * 3, finish="length")
+    assert compare.cut_off(ro, {}) is True
+    assert compare.cut_off(effort_rollout(["a"], ["worked"]), {}) is False
+    assert compare.tokens_written(ro, {}) == 300
+    assert compare.rewritten_between_hand_backs(ro, {}) == 0.5   # identical, then nothing in common
+    assert compare.rewritten_between_hand_backs(effort_rollout(["a"], ["worked"]), {}) is None

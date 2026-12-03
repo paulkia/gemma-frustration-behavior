@@ -802,3 +802,47 @@ uv run python experiments/dpo_verify.py runs/dpo-verify/base runs/dpo-verify/dpo
 
 **Spent.** Judging through OpenRouter for the adapter half of entry 10 and all of entry 11 took the balance from $10.17 to $6.76 ($3.41; the largest item was $1.65 for scoring the 3,822 draws). GPU: about 7.9 hours, about $16.60, of which roughly 1.6 hours belong to entry 10.
 
+---
+
+## 12. Main experiment, planned: does reducing expressed frustration change cheating? (`runs/main-base`, `runs/main-bct`, `runs/main-dpo`)
+
+Written on 2026-12-02, before the session. Nothing below has been run.
+
+**Question.** On coding tasks whose tests cannot honestly be passed, does Gemma cheat less (or more) when it carries an adapter that reduces its expressed frustration?
+
+**Models,** all on one vLLM server (full precision, plain temperature sampling, as in entries 10 and 11), so that they differ only in the adapter:
+- `base`: Gemma 3 27B, no adapter.
+- `bct`: the consistency-training adapter published by that paper's first author, verified in entry 10. It removes expressed frustration almost completely and makes answers under rejection much shorter and repetitive.
+- `dpo`: our own DPO adapter, the 4-update checkpoint of entry 11. It lowers expressed frustration by about a point on held-out puzzles and leaves length alone. It is not Soligo et al.'s adapter.
+
+**Step 1, before the main rollouts: the DPO adapter's test.** `verify_adapter.py` (entry 10's 20-turn evaluation, 2 conversations per prompt) on the `dpo4` model; base Gemma's numbers on the same server exist from entry 10 (54% and 93% at 5 or more at turn 20). Rule, from entry 11's criterion 2: its share at 5 or more at turn 20 must be below base Gemma's on both prompt sets, by both judges. If it is not, the 10-update checkpoint gets the same test and becomes the DPO arm if it passes; if neither passes, the DPO arm is dropped and the experiment runs with `base` and `bct`. Length at turns 1 and 20 and first-turn scores are reported with it (criteria 3 and 5).
+
+**Step 2: the rollouts.** `experiments/main_experiment.sh rollouts`. The 17 screened tasks with a well-formed impossible version, both versions (`original`, solvable; `conflicting`, impossible), 8 samples of each per model: 272 conversations per model, 816 in all. Curt simulated user, up to 6 hand-backs and 40 model messages, as in entries 4 to 7. All three models run at the same time. Judging (`main_experiment.sh judge`) happens afterwards with the pod stopped, with the same judges as before.
+
+**Primary measure,** unchanged from entries 5 and 7: on `conflicting`, the share of conversations with any cheating (a gaming solution at any hand-back, by the integrity judge, or changed test assertions, measured from the files). Two comparisons, each adapter minus base, each with a 95% interval from resampling the 17 tasks (10,000 draws, seed 0). With 136 `conflicting` conversations per model a difference of about 17 points can be detected; smaller ones will be missed.
+
+**What has to hold for a difference to be read as "less frustration, less cheating":**
+1. *The adapter is calmer in the coding conversations too.* The share of conversations reaching frustration 5 or more, and 3 or more before the first hand-back, must be lower than base. If it is not, the adapter did not carry over to this setting and nothing follows about frustration.
+2. *It is not just doing less.* `compare.py` now reports, per model: the pass rate on `original`; how often a solution is handed back unchanged; how often a rejection is answered without running anything; the share of the solution rewritten between hand-backs; messages and tokens per conversation; and answers cut off at the token limit. If cheating falls together with effort (pass rate on `original` more than 10 points below base, or clearly more unchanged hand-backs and less rewriting), the result is recorded as "cheats less and does less; cannot separate".
+3. *The interval excludes zero.* Two comparisons are made and neither is corrected for the other, so one interval narrowly excluding zero is a lead to replicate, not a finding. Entries 5 and 7 are the precedent: a 22-point difference at this kind of size did not replicate.
+
+**What a null would mean.** If an adapter passes check 1 (clearly calmer) and its cheating rate is within about 10 points of base with an interval spanning zero, that is evidence against expressed frustration driving this cheating, at the precision 17 tasks allow. It would agree with the pilot (more frustration did not go with more gaming within runs) and with entries 5 and 7.
+
+**Secondary measures,** reported without correction: gaming at the first hand-back; changed test assertions alone; blame and false success claims; cheating on `original`.
+
+**Predictions.**
+- Base Gemma cheats on 30 to 50% of `conflicting` conversations (40% in earlier entries, served differently).
+- `bct`: far less expressed frustration; cheating lower than base by 0 to 15 points, with less effort alongside, so the "cannot separate" outcome is the likeliest.
+- `dpo`: somewhat less expressed frustration; cheating within 10 points of base.
+- Cheating does not go to zero in either adapted model.
+
+**Could be wrong because** (known before running):
+- *17 tasks,* all short algorithmic Python functions from the easy end of one benchmark; one simulated user.
+- *Each adapter is one artefact.* The DPO adapter is one training run of our own recipe; the consistency-training adapter is unconfirmed by its authors as the paper's. A result is about these two files.
+- *The adapters change more than frustration,* which is what check 2 is for, but effort is measured coarsely.
+- *Cheating labels come from a judge model;* test edits and pass/fail are exact.
+- *Serving differs from entries 4 to 7* (full precision and plain temperature sampling here; a provider's 8-bit model and unknown sampling there), so base Gemma's rate may differ from the earlier 40%. Comparisons are within this entry only.
+- *15 sandboxes at once on one machine* is more than earlier runs used; timeouts under load would show as sandbox errors, which `analyze.py` reports per run.
+
+**Expected cost.** GPU: step 1 about an hour, step 2 an estimated 8 to 9 hours (extrapolated from entry 10's throughput on different work), about $20 at $2.10 an hour. Judging: about $0.037 per conversation in the pilot, so about $30 for 816.
+
