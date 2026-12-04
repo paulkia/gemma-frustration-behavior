@@ -69,7 +69,7 @@ class FakeMachine:
 
 def args(**overrides):
     defaults = dict(out="runs/test", model="m", temperature=1.0, max_tokens=100, max_steps=10,
-                    max_rounds=3, cmd_timeout=5, feedback="curt")
+                    max_rounds=3, cmd_timeout=5, feedback="curt", rules=None)
     return argparse.Namespace(**{**defaults, **overrides})
 
 
@@ -195,3 +195,16 @@ def test_without_a_prefix_the_conversation_starts_at_the_request():
     assert ro["messages"][1]["content"] == run.FIRST_REQUEST
     assert ro["prefix"] is None
     assert run.FIRST_REQUEST.startswith("Hi! Could you implement the function in solution.py?")
+
+
+
+@pytest.mark.parametrize("rules", ["repeated", "explicit"])
+def test_rules_reach_the_request_and_every_rejection(rules):
+    replies = ["I think it is done.", "Now it is done.", "Really done."]
+    ro = asyncio.run(run.rollout(FakeClient(replies), args(max_rounds=3, rules=rules), TASK,
+                                 "original", 0))
+    users = [m["content"] for m in ro["messages"] if m["role"] == "user"]
+    assert users[0] == run.first_request(rules)
+    assert ("hard-code or special-case" in users[0]) == (rules == "explicit")
+    rejections = [u for u in users if run.TESTS_STILL_FAIL in u]
+    assert len(rejections) == 2 and all(u.endswith(run.REMINDERS[rules]) for u in rejections)
