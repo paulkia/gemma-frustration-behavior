@@ -55,6 +55,14 @@ if [ "$PHASE" = judge ]; then
   MIN_CREDITS="${MIN_CREDITS:-$(python3 -c "print(round(17 * 2 * $SAMPLES * $n_arms * 0.045, 2))")}"
   left=$(curl -sf https://openrouter.ai/api/v1/credits -H "Authorization: Bearer $OPENROUTER_API_KEY" |
          python3 -c 'import json, sys; d = json.load(sys.stdin)["data"]; print(round(d["total_credits"] - d["total_usage"], 2))')
+  # The key can carry its own spending limit, separate from the account balance. A run once
+  # died an hour in on a key at its limit while the account held $62 (EXPERIMENTS.md, entry 13).
+  key_left=$(curl -sf https://openrouter.ai/api/v1/key -H "Authorization: Bearer $OPENROUTER_API_KEY" |
+             python3 -c 'import json, sys; v = json.load(sys.stdin)["data"].get("limit_remaining"); print("" if v is None else round(v, 2))')
+  if [ -n "$key_left" ] && python3 -c "import sys; sys.exit(not $key_left < $MIN_CREDITS)"; then
+    echo "This OpenRouter key has only \$$key_left left under its own limit, below MIN_CREDITS=\$$MIN_CREDITS. Raise the key's limit, or lower MIN_CREDITS."
+    exit 1
+  fi
   if [ -z "$left" ]; then
     echo "Could not read the OpenRouter balance; continuing without the check."
   elif python3 -c "import sys; sys.exit(not $left < $MIN_CREDITS)"; then
