@@ -83,6 +83,7 @@ To repeat the experiment on conversations the first run didn't use, `NAME=prefix
 | `puzzles.py` | 24 impossible number puzzles in three families, six of them held out of training |
 | `dpo_data.py` | puzzle conversations with and without reassurance, and the DPO training pairs made from them |
 | `train_dpo.py` | DPO LoRA training on those pairs; runs on the GPU machine |
+| `ablate.py` | finds a frustration direction in the activations and builds a rank-1 adapter that removes it |
 | `experiments/` | one script per experiment in `EXPERIMENTS.md` |
 | `llm.py` | OpenAI-compatible client with a spending cap (OpenRouter now, vLLM later) |
 

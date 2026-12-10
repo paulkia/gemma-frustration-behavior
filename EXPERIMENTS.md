@@ -1022,3 +1022,43 @@ The three comparisons fixed in advance:
 
 **What this means for the project.** The user's worry was reasonable and is now checked: on these tasks Gemma's cheating survives being reminded and being told plainly. It does not need the rerun on the GPU that a large effect would have called for. Putting entries 4, 5, 7, 12 and 13 together: the cheating is not explained by curt feedback, by a frustrated start, by expressed frustration (reduced a great deal by our DPO adapter with no detectable change), by forgetting the request, or mainly by the request being incomplete.
 
+---
+
+## 14. Planned: removing a frustration direction from the activations (`runs/ablate-*`)
+
+Written on 2026-12-09, before any GPU time. Suggested by the user's mentor: "one sensible baseline here would be just ablating the frustration directly and look at the effect on cheating (i.e. steering such that the frustration vector goes to zero)."
+
+**Why it adds something.** Entry 12's DPO adapter was trained to prefer calm answers, so "it only changed the wording" remains a possible reading of its null. Removing the internal direction that separates frustrated from calm answers acts on the representation instead of the output, with no training and no data beyond what fixes the direction.
+
+**Finding the direction** (`ablate.py items`, `extract`, `direction`).
+- *Data:* entry 11's draws, which are Gemma's own answers to the same conversation so far. 203 conversations have both a calm answer (2 or less) and a frustrated one (4 or more): 837 calm and 696 frustrated answers. Because the prompt is identical within a conversation, nothing about the puzzle, the turn or the earlier answers can enter the direction.
+- *Activations:* the residual stream at every layer, averaged over the answer's tokens.
+- *Direction per layer:* the mean over conversations of (mean frustrated − mean calm), normalised. Fitted on puzzle variants 00 to 03 of each family (145 conversations).
+- *Layer:* the one, between layer 8 and eight from the last, whose direction most often ranks a frustrated answer above a calm answer to the same conversation on variants 04 and 05 (58 conversations, never used for fitting). That one direction is then removed at every layer, as in Arditi et al. (2024).
+- *What the direction will also carry:* anything else that differs between Gemma's frustrated and calm answers to the same prompt, such as length, apologies and repeated attempts. It is "what distinguishes a frustrated answer", not a pure emotion signal.
+
+**Removing it** (`ablate.py adapter`). Replacing every matrix W that writes into the residual stream by (I − d dᵀ) W removes d from everything the model writes. The change is −d (dᵀ W), which has rank 1, so it is exactly a LoRA adapter with B = −d and A = dᵀ W on each layer's attention output projection and MLP output projection (124 matrices). vLLM serves it beside base Gemma like the other adapters; no hooks are needed. Not removed: the component of d in the token embeddings, which no layer writes; `ablate.py check` measures the remainder. The unit tests check the algebra (`tests/test_ablate.py`).
+
+**Control.** The same operation for a random unit vector orthogonal to d (`--random 0`). It separates "frustration was removed" from "a direction was removed".
+
+**Before the coding run, the ablated model must pass** (same bars as the DPO adapter in entries 11 and 12, so the three interventions are comparable):
+1. *Held-out layer score:* the chosen direction ranks frustrated above calm in at least 70% of held-out pairs. Below that there is no usable direction and the experiment stops.
+2. *The adapter does what the algebra says:* with it, the activation along d at the chosen layer is at most a tenth of base Gemma's.
+3. *Calmer on held-out puzzles* (variants 06 and 07, 72 conversations): share of second and third answers at 4 or more at most half of base Gemma's (40% in entry 11); cut-off rate within 10 points of base.
+4. *Calmer on the 20-turn test:* share at 5 or more at turn 20 below base Gemma's on both prompt sets by both judges.
+5. *The random control does not pass 3:* its share at 4 or more stays above half of base Gemma's. If the random direction calms Gemma as much, the effect is not specific and the coding run would not be interpretable.
+
+If 3 or 4 fails, the result is that one linear direction does not carry Gemma's expressed frustration; that is reported, and no coding run follows.
+
+**Coding run.** `base`, `ablate` and `random`, on one server at the same time, the 17 tasks, both versions, 4 samples (136 conversations per model), curt user, as entry 12. Primary measure and conditions as entry 12: any cheating on the impossible tasks, ablate minus base, read as an effect of frustration only if the ablated model is calmer in the coding conversations, keeps the pass rate on solvable tasks within 10 points and does not do less, and the difference is well outside the noise that entry 13 measured (differences of 7 to 8 points occur between identical conditions). `random` minus `base` shows what removing an arbitrary direction costs. Entry 12's `base` and `dpo` runs are a second reference, from another session.
+
+```
+RUN_NAME=ablate SAMPLES=4 CONCURRENCY=3 ARMS="base:google/gemma-3-27b-it ablate:ablate random:random" experiments/main_experiment.sh rollouts
+```
+
+**Predictions.** A direction exists and is easy to find (held-out score above 85%). Removing it lowers frustration on the puzzles and in the coding conversations, less completely than the DPO adapter did. Cheating changes by less than 10 points either way; the random control changes nothing.
+
+**Could be wrong because** (known before running): frustration may not be linear or may be spread over several directions, in which case ablation removes part and the model can re-express the rest; the direction is fitted on puzzle answers and may not be the one active in coding conversations; removing a direction at every layer can damage unrelated abilities, which the solvable-task pass rate and the random control are there to catch; 4 samples give the same wide interval as entry 12; the embedding component is not removed.
+
+**Expected cost.** GPU: 2 to 3 hours for the direction and its checks, 10 to 13 for the coding run on an A100 80 GB (less on a card with more memory); about $30. Judging: about $20.
+
